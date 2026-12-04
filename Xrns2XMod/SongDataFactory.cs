@@ -513,7 +513,9 @@ namespace Xrns2XMod
                 samples[si].Name = renoiseSamples[si].Name;  
                 samples[si].Volume = Math.Abs(renoiseSamples[si].Volume);  
                 samples[si].LoopStart = (int)renoiseSamples[si].LoopStart;  
-                samples[si].LoopEnd = (int)renoiseSamples[si].LoopEnd;  
+                samples[si].LoopEnd = (int)renoiseSamples[si].LoopEnd;
+				samples[si].LoopStart = renoiseSamples[si].LoopStart;
+				samples[si].LoopEnd = renoiseSamples[si].LoopEnd;
                 samples[si].Panning = renoiseSamples[si].Panning;  
                 samples[si].FineTune = renoiseSamples[si].Finetune;  
                 samples[si].LoopMode = renoiseSamples[si].LoopMode.ToString();  
