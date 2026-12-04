@@ -11,7 +11,7 @@ jobs:
     strategy:  
       fail-fast: false  
       matrix:  
-        version: [10, 14, 15, 21, 22, 30, 37, 4, 54, 63, 64, 65, 67, 9]  
+        version: [15, 21, 22, 30, 37]  
   
     steps:  
       - name: Checkout  
@@ -29,70 +29,37 @@ jobs:
           Copy-Item -Force Bass.Net.dll Xrns2XMod\libs\Bass.Net.dll  
   
       - name: Select RenoiseSong version ${{ matrix.version }}  
-        if: matrix.version != 65  
         run: |  
           Copy-Item -Force Xrns2XMod\RenoiseSong${{ matrix.version }}.cs Xrns2XMod\RenoiseSong65.cs  
           [System.IO.File]::WriteAllText("Xrns2XMod\RenoiseSong65.cs", ((Get-Content Xrns2XMod\RenoiseSong65.cs -Raw) -replace 'RenoiseSong\d+', 'RenoiseSong'))  
   
-      - name: Audit required types and members  
-        id: audit  
+      - name: Audit required types  
         run: |  
           $src = Get-Content Xrns2XMod\RenoiseSong65.cs -Raw  
+          $types = @('RenoiseSong','GlobalSongData','SequencerTrack','SequencerMasterTrack','Pattern','InstrumentSample','RenoiseInstrument','PatternSequence','PatternPool','RenoiseSongTracks','RenoiseSongInstruments','PatternTrackLine','PatternTrackLineNode','InstrumentEnvelopes','InstrumentSampleEnvelopes','SampleSplitMap')  
+          $missing = @()  
+          $present = @()  
+          foreach ($t in $types) { if ($src -match "class $t\b") { $present += $t } else { $missing += $t } }  
+          Write-Host "=== Version ${{ matrix.version }} type audit ==="  
+          Write-Host ("PRESENT: " + ($present -join ', '))  
+          Write-Host ("MISSING: " + ($missing -join ', '))  
           $report = "compat-report-${{ matrix.version }}.txt"  
           Set-Content -Path $report -Value "Version: ${{ matrix.version }}"  
-  
-          # 1) 类型有无审计（原有逻辑）  
-          $types = @('RenoiseSong','GlobalSongData','SequencerTrack','SequencerMasterTrack','Pattern','Sample','InstrumentSample','RenoiseInstrument','PatternSequenceEntry','PatternPool','PatternSequence','RenoiseSongTracks','RenoiseSongInstruments','SampleGenerator','SampleModulationSet','SampleCompatibilityModulationDevice','SampleEnvelopeModulationDevice','RenoiseInstrumentSamples','SampleSplitMapping')  
-          $missing = @(); $present = @()  
-          foreach ($t in $types) { if ($src -match "class $t\b") { $present += $t } else { $missing += $t } }  
-          Add-Content $report ("Present: " + ($present -join ', '))  
-          Add-Content $report ("Missing: " + ($missing -join ', '))  
-  
-          # 2) 关键类的 public 成员签名转储（看成员名/类型差异）  
-          $interesting = @('RenoiseInstrument','InstrumentSample','Sample','PatternSequence','PatternSequenceEntry','SampleGenerator','RenoiseInstrumentSamples','SampleSplitMapping','GlobalSongData','SequencerTrack','Pattern','PatternTrack','PatternLineNode','PatternLineNoteColumnNode')  
-          foreach ($cls in $interesting) {  
-            $idx = $src.IndexOf("class $cls")  
-            if ($idx -lt 0) { continue }  
-            $next = $src.IndexOf('public partial class', $idx + 10)  
-            if ($next -lt 0) { $next = $src.Length }  
-            $block = $src.Substring($idx, [Math]::Min($next - $idx, 20000))  
-            Add-Content $report "`n=== Members of $cls ==="  
-            [regex]::Matches($block, 'public\s+[\w<>\[\]\.,\s\?]+?\s+\w+\s*\{') |  
-              ForEach-Object { $_.Value.Trim() -replace '\s+', ' ' } |  
-              Sort-Object -Unique |  
-              ForEach-Object { Add-Content $report "  $_" }  
-          }  
-  
-          # 3) 全部类名清单（原有逻辑）  
-          Add-Content $report "`n=== All classes defined in file ==="  
-          [regex]::Matches($src, 'partial class (\w+)') | ForEach-Object { $_.Groups[1].Value } | Sort-Object -Unique | ForEach-Object { Add-Content $report $_ }  
-  
-          echo "missing_count=$($missing.Count)" >> $env:GITHUB_OUTPUT  
-          Add-Content -Path $env:GITHUB_STEP_SUMMARY -Value ("| ${{ matrix.version }} | " + ($missing.Count) + " | " + ($missing -join ', ') + " |")  
+          Add-Content -Path $report -Value ("Present: " + ($present -join ', '))  
+          Add-Content -Path $report -Value ("Missing: " + ($missing -join ', '))  
+          Add-Content -Path $report -Value ""  
+          Add-Content -Path $report -Value "All classes defined in file:"  
+          [regex]::Matches($src, 'partial class (\w+)') | ForEach-Object { $_.Groups[1].Value } | Sort-Object -Unique | ForEach-Object { Add-Content -Path $report -Value $_ }  
   
       - name: Restore NuGet packages  
-        run: nuget restore Xrns2XMod.sln  
+        run: |  
+          nuget restore Xrns2XMod.sln  
   
       - name: Build solution  
         id: build  
         continue-on-error: true  
         run: |  
-          msbuild Xrns2XMod.sln /p:Configuration=Release /p:Platform="Any CPU" /p:PlatformTarget=x64 /p:DefineConstants="TRACE%3B__MonoCS__%3BRENOISE_V${{ matrix.version }}" /m /v:m /fl "/flp:logfile=build-${{ matrix.version }}.log;verbosity=normal;errorsonly"  
-          exit $LASTEXITCODE  
-  
-      - name: Append build errors to report  
-        if: always()  
-        run: |  
-          $report = "compat-report-${{ matrix.version }}.txt"  
-          Add-Content $report "`n=== MSBuild errors (deduplicated) ==="  
-          if (Test-Path "build-${{ matrix.version }}.log") {  
-            Select-String -Path "build-${{ matrix.version }}.log" -Pattern 'error CS\d+' |  
-              ForEach-Object { $_.Line.Trim() } |  
-              Sort-Object -Unique |  
-              Add-Content $report  
-          } else {  
-            Add-Content $report "(no build log produced)"  
-          }  
+          msbuild Xrns2XMod.sln /p:Configuration=Release /p:Platform="Any CPU" /p:PlatformTarget=x64 /p:DefineConstants=TRACE%3B__MonoCS__%3BXRNS_V${{ matrix.version }} /m /v:m  
   
       - name: Copy native bass dlls into output  
         if: steps.build.outcome == 'success'  
@@ -109,9 +76,7 @@ jobs:
         uses: actions/upload-artifact@v4  
         with:  
           name: compat-report-${{ matrix.version }}  
-          path: |  
-            compat-report-${{ matrix.version }}.txt  
-            build-${{ matrix.version }}.log  
+          path: compat-report-${{ matrix.version }}.txt  
   
       - name: Upload artifact  
         if: steps.build.outcome == 'success'  
