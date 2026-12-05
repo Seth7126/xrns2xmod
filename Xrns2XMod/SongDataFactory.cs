@@ -633,7 +633,12 @@ namespace Xrns2XMod
         {
             return value ?? "00";
         }
-
+		private static string NullIfEmpty(string value)  
+		{  
+		    if (string.IsNullOrEmpty(value) || value == ".." || value == "---")  
+		        return null;  
+		    return value;  
+		}
         /*
          *  Store all the row/track data in an array with size = (pattern.rows * numChannels)
          * */
@@ -680,26 +685,27 @@ namespace Xrns2XMod
 
                                 var noteColumn = noteColumnIterator.Value; 
 
-                                string note = noteColumn.Note;
-                                string instrument = noteColumn.Instrument;
-                                string volume = noteColumn.Volume;
-                                string panning = noteColumn.Panning;
-                                string delay = noteColumn.Delay;
-
-                                int trackAssigned = channelIndex + column;
-                                int posInPattern = (row * numChannels) + trackAssigned;
-
-                                if (note != null || instrument != null || volume != null || panning != null || delay != null)
-                                {
-                                    patternStructsData[posInPattern].IsSet = true;
-
-                                    patternStructsData[posInPattern].Track = trackAssigned;
-                                    patternStructsData[posInPattern].Row = row;
-                                    patternStructsData[posInPattern].Note = note;
-                                    patternStructsData[posInPattern].Instrument = instrument;
-                                    patternStructsData[posInPattern].Volume = volume;
-                                    patternStructsData[posInPattern].Panning = panning;
+                                string note = NullIfEmpty(noteColumn.Note);  
+                                string instrument = NullIfEmpty(noteColumn.Instrument);  
+                                string volume = NullIfEmpty(noteColumn.Volume);  
+                                string panning = NullIfEmpty(noteColumn.Panning);  
+                                string delay = NullIfEmpty(noteColumn.Delay);  
+  
+                                int trackAssigned = channelIndex + column;  
+                                int posInPattern = (row * numChannels) + trackAssigned;  
+  
+                                if (note != null || instrument != null || volume != null || panning != null || delay != null)  
+                                {  
+                                    patternStructsData[posInPattern].IsSet = true;  
+  
+                                    patternStructsData[posInPattern].Track = trackAssigned;  
+                                    patternStructsData[posInPattern].Row = row;  
+                                    patternStructsData[posInPattern].Note = note;  
+                                    patternStructsData[posInPattern].Instrument = instrument;  
+                                    patternStructsData[posInPattern].Volume = volume;  
+                                    patternStructsData[posInPattern].Panning = panning;  
                                     patternStructsData[posInPattern].Delay = delay;
+
 
                                     System.Diagnostics.Debug.WriteLine(String.Format(
                                         "row: {0} column: {1} track: {2} note: {3} volume {4} panning {5} delay {6}", 
@@ -723,8 +729,8 @@ namespace Xrns2XMod
 
                                 var noteColumn = noteColumnIterator.Value;
 
-                                string effectnumber = noteColumn.Number;
-                                string effectvalue = noteColumn.Value;
+                                string effectnumber = NullIfEmpty(noteColumn.Number);  
+                                string effectvalue = NullIfEmpty(noteColumn.Value);
 
                                 int trackAssigned = channelIndex;
 
