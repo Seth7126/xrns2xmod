@@ -583,50 +583,148 @@ namespace Xrns2XMod
             return patternsData;
 
         }
+		private static string SafeConvertNullEffect(string value)
+        {
+            return string.IsNullOrWhiteSpace(value) ? "00" : value.Trim();
+        }
 
         private MasterTrackLineData[] GetMasterTrackDataFromPattern(Pattern renoisePattern, int numColumns)
         {
             int numRows = renoisePattern.NumberOfLines;
             int totalMasterTracksData = numRows * numColumns;
-
             MasterTrackLineData[] masterTrackStructsData = new MasterTrackLineData[totalMasterTracksData];
 
-            if (renoisePattern.Tracks.PatternMasterTrack[0].Lines != null)
+            if (renoisePattern.Tracks?.PatternMasterTrack != null &&
+                renoisePattern.Tracks.PatternMasterTrack.Length > 0 &&
+                renoisePattern.Tracks.PatternMasterTrack[0].Lines != null)
             {
                 for (int cl = 0; cl < renoisePattern.Tracks.PatternMasterTrack[0].Lines.Length; cl++)
                 {
-                    for (int cc = 0; cc < renoisePattern.Tracks.PatternMasterTrack[0].Lines[cl].EffectColumns.EffectColumn.Length; cc++)
+                    try
                     {
-                        // row index starts from 0
-                        int row = renoisePattern.Tracks.PatternMasterTrack[0].Lines[cl].index;
+                        var line = renoisePattern.Tracks.PatternMasterTrack[0].Lines[cl];
+                        int row = line.index;
+                        if (row >= numRows || line.EffectColumns?.EffectColumn == null) continue;
 
-                        if (row >= numRows) continue;
-
-                        string effectnumber = null;
-                        string effectvalue = null;
-
-                        effectnumber = renoisePattern.Tracks.PatternMasterTrack[0].Lines[cl].EffectColumns.EffectColumn[cc].Number;
-                        effectvalue = renoisePattern.Tracks.PatternMasterTrack[0].Lines[cl].EffectColumns.EffectColumn[cc].Value;
-
-                        if ((effectnumber == null && effectvalue == null) == false)
+                        for (int cc = 0; cc < line.EffectColumns.EffectColumn.Length; cc++)
                         {
-                            int posInPattern = (numColumns * row) + cc;
-
-                            masterTrackStructsData[posInPattern].IsSet = true;
-
-                            masterTrackStructsData[posInPattern].EffectNumber = ConvertNullEffectToZero(effectnumber);
-                            masterTrackStructsData[posInPattern].EffectValue = ConvertNullEffectToZero(effectvalue);
+                            if (cc >= numColumns) break;
+                            var effCol = line.EffectColumns.EffectColumn[cc];
+                            if (effCol.Number != null || effCol.Value != null)
+                            {
+                                int posInPattern = (numColumns * row) + cc;
+                                masterTrackStructsData[posInPattern].IsSet = true;
+                                masterTrackStructsData[posInPattern].Row = row;
+                                masterTrackStructsData[posInPattern].EffectNumber = SafeConvertNullEffect(effCol.Number);
+                                masterTrackStructsData[posInPattern].EffectValue = SafeConvertNullEffect(effCol.Value);
+                            }
                         }
+                    }
+                    catch (Exception ex)
+                    {
+                        OnReportProgress(new EventReportProgressArgs($"MasterTrack解析异常: {ex.Message}", MsgType.ERROR, ex));
                     }
                 }
             }
-
-
-
             return masterTrackStructsData;
-
-
         }
+
+        private TrackLineData[] GetLineTrackDataFromPattern(Pattern renoisePattern, SequencerTrack[] sequencerTracks)
+        {
+            int numRows = renoisePattern.NumberOfLines;
+            int numChannels = GetNumChannels(sequencerTracks);
+            int patternDataSize = numRows * numChannels;
+            TrackLineData[] patternStructsData = new TrackLineData[patternDataSize];
+
+            int channelIndex = 0;
+
+            foreach (var patternTrackIterator in renoisePattern.Tracks.PatternTrack.WithIndex())
+            {
+                int track = patternTrackIterator.Index;
+                PatternTrack patternTrack = patternTrackIterator.Value;
+                int numVisibleColumnsTrack = sequencerTracks[track].NumberOfVisibleNoteColumns;
+                int maxVisibleColumnIndex = numVisibleColumnsTrack - 1;
+
+                if (patternTrack.Lines != null)
+                {
+                    foreach (PatternLineNode line in patternTrack.Lines)
+                    {
+                        int row = line.index;
+                        if (row >= numRows) continue;
+
+                        // 容错处理 NoteColumns
+                        if (line.NoteColumns?.NoteColumn != null)
+                        {
+                            foreach (var noteColumnIterator in line.NoteColumns.NoteColumn.WithIndex())
+                            {
+                                try
+                                {
+                                    int column = noteColumnIterator.Index;
+                                    if (column > maxVisibleColumnIndex) continue;
+
+                                    PatternLineNoteColumnNode noteColumn = noteColumnIterator.Value;
+                                    int trackAssigned = channelIndex + column;
+                                    int posInPattern = (row * numChannels) + trackAssigned;
+
+                                    if (noteColumn.Note != null || noteColumn.Instrument != null || 
+                                        noteColumn.Volume != null || noteColumn.Panning != null || noteColumn.Delay != null)
+                                    {
+                                        patternStructsData[posInPattern].IsSet = true;
+                                        patternStructsData[posInPattern].Track = trackAssigned;
+                                        patternStructsData[posInPattern].Row = row;
+                                        patternStructsData[posInPattern].Note = noteColumn.Note;
+                                        patternStructsData[posInPattern].Instrument = noteColumn.Instrument;
+                                        patternStructsData[posInPattern].Volume = noteColumn.Volume;
+                                        patternStructsData[posInPattern].Panning = noteColumn.Panning;
+                                        patternStructsData[posInPattern].Delay = noteColumn.Delay;
+                                    }
+                                }
+                                catch (Exception ex)
+                                {
+                                    OnReportProgress(new EventReportProgressArgs($"NoteColumn解析失败(Track:{track}, Row:{row})", MsgType.ERROR, ex));
+                                }
+                            }
+                        }
+
+                        // 容错处理 EffectColumns
+                        if (line.EffectColumns?.EffectColumn != null)
+                        {
+                            foreach (var effColumnIterator in line.EffectColumns.EffectColumn.WithIndex())
+                            {
+                                try
+                                {
+                                    int column = effColumnIterator.Index;
+                                    if (column > 0 || column > maxVisibleColumnIndex) continue;
+
+                                    PatternLineEffectColumnNode effColumn = effColumnIterator.Value;
+                                    if (effColumn.Number != null || effColumn.Value != null)
+                                    {
+                                        for (int iCol = 0; iCol < numVisibleColumnsTrack; iCol++)
+                                        {
+                                            int posInPattern = (row * numChannels) + channelIndex + iCol;
+                                            patternStructsData[posInPattern].IsSet = true;
+                                            patternStructsData[posInPattern].Track = channelIndex + iCol;
+                                            patternStructsData[posInPattern].Row = row;
+                                            patternStructsData[posInPattern].EffectNumber = SafeConvertNullEffect(effColumn.Number);
+                                            patternStructsData[posInPattern].EffectValue = SafeConvertNullEffect(effColumn.Value);
+                                        }
+                                    }
+                                }
+                                catch (Exception ex)
+                                {
+                                    OnReportProgress(new EventReportProgressArgs($"EffectColumn解析失败(Track:{track}, Row:{row})", MsgType.ERROR, ex));
+                                }
+                            }
+                        }
+                    }
+                }
+                channelIndex += sequencerTracks[track].NumberOfVisibleNoteColumns;
+            }
+
+            return patternStructsData;
+        }
+
+
 
         // Renoise 3.0
         private string ConvertNullEffectToZero(string value)
@@ -642,129 +740,7 @@ namespace Xrns2XMod
         /*
          *  Store all the row/track data in an array with size = (pattern.rows * numChannels)
          * */
-        private TrackLineData[] GetLineTrackDataFromPattern(Pattern renoisePattern, SequencerTrack[] sequencerTracks)
-        {
-            int numRows = renoisePattern.NumberOfLines;
-            int numChannels = GetNumChannels(sequencerTracks);
-            int patternDataSize = numRows * numChannels;
 
-            TrackLineData[] patternStructsData = new TrackLineData[patternDataSize];
-
-            // this is the channel index based to all renoise columns for track            
-            int channelIndex = 0;
-
-            // iterate tracks
-            foreach (var patternTrackIterator in renoisePattern.Tracks.PatternTrack.WithIndex())
-            {
-                int track = patternTrackIterator.Index;
-                PatternTrack patternTrack = patternTrackIterator.Value;
-                int numVisibleColumnsTrack = sequencerTracks[track].NumberOfVisibleNoteColumns;
-                int maxVisibleColumnIndex = numVisibleColumnsTrack - 1;
-
-                if (patternTrack.Lines != null)
-                {
-                    // iterate all lines (and subcolumns) for current track
-                    foreach (var line in patternTrack.Lines)
-                    {
-                        // row index starts from 0
-                        int row = line.index;
-
-                        if (row >= numRows) 
-                            continue;
-
-                        // note columns section
-                        if (line.NoteColumns != null)
-                        {                            
-                            // iterate note columns for current line
-                            foreach (var noteColumnIterator in line.NoteColumns.NoteColumn.WithIndex())
-                            {
-                                int column = noteColumnIterator.Index;
-
-                                if (column > maxVisibleColumnIndex)
-                                    continue;
-
-                                var noteColumn = noteColumnIterator.Value; 
-
-                                string note = NullIfEmpty(noteColumn.Note);  
-                                string instrument = NullIfEmpty(noteColumn.Instrument);  
-                                string volume = NullIfEmpty(noteColumn.Volume);  
-                                string panning = NullIfEmpty(noteColumn.Panning);  
-                                string delay = NullIfEmpty(noteColumn.Delay);  
-  
-                                int trackAssigned = channelIndex + column;  
-                                int posInPattern = (row * numChannels) + trackAssigned;  
-  
-                                if (note != null || instrument != null || volume != null || panning != null || delay != null)  
-                                {  
-                                    patternStructsData[posInPattern].IsSet = true;  
-  
-                                    patternStructsData[posInPattern].Track = trackAssigned;  
-                                    patternStructsData[posInPattern].Row = row;  
-                                    patternStructsData[posInPattern].Note = note;  
-                                    patternStructsData[posInPattern].Instrument = instrument;  
-                                    patternStructsData[posInPattern].Volume = volume;  
-                                    patternStructsData[posInPattern].Panning = panning;  
-                                    patternStructsData[posInPattern].Delay = delay;
-
-
-                                    System.Diagnostics.Debug.WriteLine(String.Format(
-                                        "row: {0} column: {1} track: {2} note: {3} volume {4} panning {5} delay {6}", 
-                                            row, column, track, note, volume, panning, delay)
-                                    );
-
-                                }
-                            }
-                        }
-
-                        // effect columns section
-                        if (line.EffectColumns != null)
-                        {
-                            // iterate effect columns for current line
-                            foreach (var noteColumnIterator in line.EffectColumns.EffectColumn.WithIndex())
-                            {
-                                int column = noteColumnIterator.Index;
-
-                                if (column > 0 || column > maxVisibleColumnIndex)
-                                    continue;
-
-                                var noteColumn = noteColumnIterator.Value;
-
-                                string effectnumber = NullIfEmpty(noteColumn.Number);  
-                                string effectvalue = NullIfEmpty(noteColumn.Value);
-
-                                int trackAssigned = channelIndex;
-
-                                if (effectnumber != null || effectvalue != null)
-                                {
-                                    // spreads column effects for all the track sub-columns
-                                    for (int iCol = 0; iCol < numVisibleColumnsTrack; iCol++)
-                                    {
-                                        int posInPattern = (row * numChannels) + trackAssigned + iCol;
-
-                                        patternStructsData[posInPattern].IsSet = true;
-
-                                        patternStructsData[posInPattern].Track = trackAssigned;
-                                        patternStructsData[posInPattern].Row = row;
-                                        patternStructsData[posInPattern].EffectNumber = ConvertNullEffectToZero(effectnumber);
-                                        patternStructsData[posInPattern].EffectValue = ConvertNullEffectToZero(effectvalue);
-
-                                        System.Diagnostics.Debug.WriteLine(String.Format(
-                                            "row: {0} column: {1} track: {2} effect: {3} value: {4}", row, iCol, track, effectnumber, effectvalue)
-                                        );
-                                    }
-                                }
-                            }
-                        }
-                    }
-                }
-
-                channelIndex += sequencerTracks[track].NumberOfVisibleNoteColumns;
-
-            }
-
-            return patternStructsData;
-
-        }
 
         /*
          *  Store all the row/track data in an array with size = (pattern.rows * totalChannels)
