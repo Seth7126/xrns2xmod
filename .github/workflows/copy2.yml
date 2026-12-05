@@ -11,7 +11,7 @@ jobs:
     strategy:  
       fail-fast: false  
       matrix:  
-        version: [15, 21, 22, 30, 37]  
+        version: [10, 14, 15, 21, 22, 30, 37, 4, 54, 63, 64, 65, 67, 9]  
   
     steps:  
       - name: Checkout  
@@ -29,14 +29,17 @@ jobs:
           Copy-Item -Force Bass.Net.dll Xrns2XMod\libs\Bass.Net.dll  
   
       - name: Select RenoiseSong version ${{ matrix.version }}  
+        if: matrix.version != 65  
         run: |  
           Copy-Item -Force Xrns2XMod\RenoiseSong${{ matrix.version }}.cs Xrns2XMod\RenoiseSong65.cs  
           [System.IO.File]::WriteAllText("Xrns2XMod\RenoiseSong65.cs", ((Get-Content Xrns2XMod\RenoiseSong65.cs -Raw) -replace 'RenoiseSong\d+', 'RenoiseSong'))  
   
       - name: Audit required types  
+        id: audit  
         run: |  
           $src = Get-Content Xrns2XMod\RenoiseSong65.cs -Raw  
-          $types = @('RenoiseSong','GlobalSongData','SequencerTrack','SequencerMasterTrack','Pattern','InstrumentSample','RenoiseInstrument','PatternSequence','PatternPool','RenoiseSongTracks','RenoiseSongInstruments','PatternTrackLine','PatternTrackLineNode','InstrumentEnvelopes','InstrumentSampleEnvelopes','SampleSplitMap')  
+          $types = @('RenoiseSong','GlobalSongData','SequencerTrack','SequencerMasterTrack','Pattern','RenoiseInstrument','PatternSequenceEntry','PatternPool','PatternSequence','RenoiseSongTracks','RenoiseSongInstruments')  
+          if ('${{ matrix.version }}' -eq '37') { $types += 'InstrumentSample' } else { $types += 'Sample' } 
           $missing = @()  
           $present = @()  
           foreach ($t in $types) { if ($src -match "class $t\b") { $present += $t } else { $missing += $t } }  
@@ -50,6 +53,8 @@ jobs:
           Add-Content -Path $report -Value ""  
           Add-Content -Path $report -Value "All classes defined in file:"  
           [regex]::Matches($src, 'partial class (\w+)') | ForEach-Object { $_.Groups[1].Value } | Sort-Object -Unique | ForEach-Object { Add-Content -Path $report -Value $_ }  
+          echo "missing_count=$($missing.Count)" >> $env:GITHUB_OUTPUT  
+          Add-Content -Path $env:GITHUB_STEP_SUMMARY -Value ("| ${{ matrix.version }} | " + ($missing.Count) + " | " + ($missing -join ', ') + " |")  
   
       - name: Restore NuGet packages  
         run: |  
@@ -59,7 +64,9 @@ jobs:
         id: build  
         continue-on-error: true  
         run: |  
-          msbuild Xrns2XMod.sln /p:Configuration=Release /p:Platform="Any CPU" /p:PlatformTarget=x64 /p:DefineConstants=TRACE%3B__MonoCS__%3BXRNS_V${{ matrix.version }} /m /v:m  
+          $defs = 'TRACE%3B__MonoCS__'  
+          if ('${{ matrix.version }}' -eq '37') { $defs = 'TRACE%3B__MonoCS__%3BRENOISE_37' }  
+          msbuild Xrns2XMod.sln /p:Configuration=Release /p:Platform="Any CPU" /p:PlatformTarget=x64 /p:DefineConstants=$defs /m /v:m
   
       - name: Copy native bass dlls into output  
         if: steps.build.outcome == 'success'  
