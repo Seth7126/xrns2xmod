@@ -1,683 +1,357 @@
-﻿
-/*
-This file is part of Xrns2XMod.
-
-    Xrns2XMod is free software: you can redistribute it and/or modify
-    it under the terms of the GNU General Public License as published by
-    the Free Software Foundation, either version 3 of the License, or
-    (at your option) any later version.
-
-    Xrns2XMod is distributed in the hope that it will be useful,
-    but WITHANY WARRANTY; witheven the implied warranty of
-    MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
-    GNU General Public License for more details.
-
-    You should have received a copy of the GNU General Public License
-    along with Xrns2XMod.  If not, see <http://www.gnu.org/licenses/>.
- * */
-
-
 using System;
 using System.IO;
 using Un4seen.Bass;
 using System.Linq;
-using Xrns2XMod.Properties;
 
 namespace Xrns2XMod
 {
     public class ModConverter : IConverter
     {
-
-        ModUtils modUtils;
-        XrnsManager xrnsManager;
+        private ModUtils modUtils;
+        private XrnsManager xrnsManager;
 
         public ModSettings Settings { get; set; }
-
-        // An event that clients can use to be notified when status change
         public event ProgressHandler EventProgress;
 
-        // Invoke the ReportProgress event; 
+        public SongData ConvertedSongData { get; private set; }
+
         protected virtual void OnReportProgress(EventReportProgressArgs e)
         {
-            if (EventProgress != null)
-                EventProgress(this, e);
+            EventProgress?.Invoke(this, e);
         }
 
         public ModConverter(string srcFileName)
         {
-            //this.inputFilename = srcFileName;
             xrnsManager = new XrnsManager(srcFileName);
         }
-
-        
 
         private void Init(SongData songData)
         {
             const int initialTickPerRow = 6;
+            modUtils = new ModUtils(songData, initialTickPerRow, Settings.ForceProTrackerCompatibility, Settings.PortamentoLossThreshold, Settings.NtscMode);
+            
+            // 初始化 ConvertedSongData，用于记录转换后的真实数据状态
+            ConvertedSongData = CloneSongData(songData);
+        }
 
-            int ticksPerRow = initialTickPerRow;
+        private SongData CloneSongData(SongData source)
+        {
+            SongData clone = source;
+            if (source.Instruments != null)
+            {
+                clone.Instruments = source.Instruments.Select(inst => new InstrumentData
+                {
+                    Name = inst.Name,
+                    KeyMap = inst.KeyMap != null ? (int[])inst.KeyMap.Clone() : null,
+                    Samples = inst.Samples != null ? inst.Samples.Select(s => s).ToArray() : new SampleData[0]
+                }).ToArray();
+            }
 
-			PROTRACKER_COMPATIBILITY_MODE forceProTrackerCompatibility = Settings.ForceProTrackerCompatibility;
-            int portamentoAccuracyLossThreshold = Settings.PortamentoLossThreshold;
-            bool NtscMode = Settings.NtscMode;
-
-            modUtils = new ModUtils(songData, ticksPerRow, forceProTrackerCompatibility, portamentoAccuracyLossThreshold, NtscMode);
+            if (source.Patterns != null)
+            {
+                clone.Patterns = source.Patterns.Select(p => new PatternData
+                {
+                    NumRows = p.NumRows,
+                    TracksLineData = p.TracksLineData != null ? (TrackLineData[])p.TracksLineData.Clone() : null,
+                    MasterTrackLineData = p.MasterTrackLineData != null ? (MasterTrackLineData[])p.MasterTrackLineData.Clone() : null
+                }).ToArray();
+            }
+            return clone;
         }
 
         const int maxInstruments = 31;
-
         const int minChannels = 4;
-
-        //private string inputFilename;
 
         public byte[] Convert(SongData songData)
         {
-            if (CheckRequirements(songData) == false)
+            if (songData.NumChannels < minChannels)
+            {
+                OnReportProgress(new EventReportProgressArgs($"MOD格式要求至少4通道，当前通道数: {songData.NumChannels}", MsgType.ERROR));
                 return null;
-            
-            MemoryStream songDataStream = new MemoryStream();
+            }
 
+            MemoryStream songDataStream = new MemoryStream();
             Init(songData);
 
-            //offset 0
-            byte[] songNameData = this.GetModNameData(songData.Name);
-
-            //offset 20
-            byte[] samplesData = this.GetAllSamplesData(songData.Instruments);
-
-            //offset 950
-            byte[] songLenData = this.GetSongLengthData(songData.PatternOrderTable.Length);
-
-            //offset 952
-            byte[] patternSequences = this.GetPatternSequenceData(songData.PatternOrderTable);
-
-            //offset 1080
-            byte[] channelsData = this.GetChannelsNumData(songData.NumChannels);
-
-            //offset 1084
-            byte[] patternsData = this.GetAllPatternsData(songData.Patterns, songData.Instruments, songData.NumChannels, songData.NumMasterTracksColumns, patternSequences);
+            byte[] songNameData = GetModNameData(songData.Name);
+            byte[] samplesData = GetAllSamplesData(songData.Instruments);
+            byte[] songLenData = GetSongLengthData(songData.PatternOrderTable.Length);
+            byte[] patternSequences = GetPatternSequenceData(songData.PatternOrderTable);
+            byte[] channelsData = GetChannelsNumData(songData.NumChannels);
+            byte[] patternsData = GetAllPatternsData(songData.Patterns, songData.Instruments, songData.NumChannels, songData.NumMasterTracksColumns, patternSequences);
 
             songDataStream.Write(songNameData, 0, songNameData.Length);
-
             songDataStream.Write(samplesData, 0, 930);
-
             songDataStream.Write(songLenData, 0, songLenData.Length);
-
             songDataStream.Write(patternSequences, 0, patternSequences.Length);
-
             songDataStream.Write(channelsData, 0, channelsData.Length);
-
             songDataStream.Write(patternsData, 0, patternsData.Length);
-
             songDataStream.Write(samplesData, 930, samplesData.Length - 930);
-
-            // sometimes useful if no sample data is stored :)
-            //songDataStream.WriteByte(0);
 
             return songDataStream.ToArray();
         }
 
-        private bool CheckRequirements(SongData songData)
-        {
-            if (songData.NumChannels < minChannels)
-                throw new ConversionException("MOD format requires a minimum of 4 channels");
-
-            return true;
-        }
-
         private byte[] GetModNameData(string name)
         {
-            int offset = 0;
-
             byte[] data = new byte[20];
-
-            Array.Copy(Utility.GetBytesFromString(name, 20), 0, data, offset, 20);
-
+            Array.Copy(Utility.GetBytesFromString(name, 20), 0, data, 0, 20);
             return data;
         }
 
-        /*
-         * This take all sample data (sample info + data)
-         * info part is stored from index 0 to 929 
-         * data starts from 930
-         * */
         private byte[] GetAllSamplesData(InstrumentData[] instruments)
         {
             const int sampleInfoSize = 930;
-
-            /*
-             * Informations about frequency is based on http://www.pouet.net/topic.php?which=8628
-             * For a PAL machine:
-             * SampleRate = 7093789.2 / (Period * 2)
-             * C2 428 -> 8287.13691 Hz
-             * C3 214 -> 16574.2738 Hz
-             * For a NTSC machine:
-             * SampleRate = 7159090 / (Period * 2)
-             * C2 428 -> 8363.423 Hz
-             * C3 214 -> 16726.846 Hz
-             */
-
-			const float PalFreq = 7093789.2f;
-			const float NtscFreq = 7159090.0f;
-			float SysFreq = Settings.NtscMode ? NtscFreq : PalFreq;
-			int noteIndexMax = (Settings.ForceProTrackerCompatibility == PROTRACKER_COMPATIBILITY_MODE.A3MAX) ? ModUtils.NOTE_VALUE_A3 : ModUtils.NOTE_VALUE_B3;
-
+            const float PalFreq = 7093789.2f;
+            const float NtscFreq = 7159090.0f;
+            float SysFreq = Settings.NtscMode ? NtscFreq : PalFreq;
+            int noteIndexMax = (Settings.ForceProTrackerCompatibility == PROTRACKER_COMPATIBILITY_MODE.A3MAX) ? ModUtils.NOTE_VALUE_A3 : ModUtils.NOTE_VALUE_B3;
             const int maxSampleLengthMOD = 65536;
 
-            int totalInstruments = instruments.Length;
-
-            int offset;
-
+            int totalInstruments = Math.Min(instruments.Length, maxInstruments);
             byte[] sampleInfo = new byte[sampleInfoSize];
-
-            byte[] allSampleData;
-
-            //XrnsReaderUtil xrnsReader = new XrnsReaderUtil(srcFileName);
-
-            //XrnsManager xrnsManager = new XrnsManager();
-
             MemoryStream ms4SampleData = new MemoryStream();
 
-            if (totalInstruments > maxInstruments) totalInstruments = maxInstruments;
-
-            offset = 0;
-
-            // initialize end loop values of all samples with value 1 (avoid crashes in Protracker)
             for (int i = 0; i < sampleInfo.Length; i += 30)
             {
                 sampleInfo[i + 29] = 1;
             }
 
+            int offset = 0;
+
             for (int ci = 0; ci < totalInstruments; ci++)
             {
-				OnReportProgress(new EventReportProgressArgs(String.Format("Processing Sample {0}/{1} - {2}", (ci + 1), totalInstruments, instruments[ci].Name)));
-
-                if (instruments[ci].Samples.Length > 1)
-                {
-                    OnReportProgress(new EventReportProgressArgs(String.Format("More samples detected on instrument {0}", (ci + 1)), MsgType.ERROR));
-                }
-
+                OnReportProgress(new EventReportProgressArgs($"处理采样 [{ci + 1}/{totalInstruments}] - {instruments[ci].Name}"));
                 byte[] sampleData = new byte[0];
-
-                try
-                {
-                    SampleStreamInfo originalSample = xrnsManager.GetSampleStreamInfo(ci, 0);
-
-                    //Stream originalSample = xrnsReader.GetInstrumentSample(ci, 0);
-
-                    // means sample is probably empty
-                    if (originalSample.Format != FORMAT.NONE)
-                    {
-                        int handle = BassWrapper.GetBassStream(originalSample);
-
-                        BASS_CHANNELINFO bassChannelInfo = BassWrapper.GetBassChannelInfo(handle);
-
-                        int origres = bassChannelInfo.origres;
-
-                        if (origres == 0) // some streams were reported to return undefinied resolution
-                        {
-                            OnReportProgress(new EventReportProgressArgs("Sample bps detection failed, assuming 8 bits by default", MsgType.WARNING));
-                            origres = 8;
-                        }
-
-                        long sampleLength = Bass.BASS_ChannelGetLength(handle);
-
-                        // samplerate may be:
-                        // 1) same as original
-                        // 2) taken from song settings
-                        int sampleRate;
-                        
-                        string freqFromIniStr = instruments[ci].Samples[0].SampleFreq;
-
-						int freqFromIni=0;
-						int noteIndex=0;
-						int period=0;
-
-						if (freqFromIniStr == null) //the default case is C2 if no settings are provided
-							noteIndex = ModUtils.NOTE_VALUE_C2;
-						else if (freqFromIniStr.Equals("Low"))
-							noteIndex = ModUtils.NOTE_VALUE_C2;
-						else if (freqFromIniStr.Equals ("High"))
-							noteIndex = ModUtils.NOTE_VALUE_C3;
-						else if (freqFromIniStr.Equals ("Maximum") || freqFromIniStr.Equals("Max"))
-							noteIndex = noteIndexMax;
-						else if (freqFromIniStr.Equals ("Original"))
-							freqFromIni = bassChannelInfo.freq;
-						else
-						{
-							if (freqFromIniStr.Length == 3)
-							{
-								period = modUtils.GetModNote(freqFromIniStr);
-
-							}
-							else
-								freqFromIni = int.Parse(freqFromIniStr);
-						}
-
-
-                        if (freqFromIni > 0)
-                        {
-							sampleRate = freqFromIni;
-							OnReportProgress(new EventReportProgressArgs(String.Format("Sample {0} frequency manually adjusted to: {1} Hz", (ci + 1), sampleRate), MsgType.INFO));
-                        }
-						else if (noteIndex > 0)
-						{
-							sampleRate = (int)Math.Round(SysFreq / (ModUtils.PeriodsRange[noteIndex] * 2));
-							OnReportProgress(new EventReportProgressArgs(String.Format("Sample {0} frequency manually adjusted from {2} to: {1} Hz", (ci + 1), sampleRate, freqFromIniStr), MsgType.INFO));
-						}
-						else if (period > 0)
-						{
-							sampleRate = (int)Math.Round(SysFreq / ((float)period * 2.0f));
-							OnReportProgress(new EventReportProgressArgs(String.Format("Sample {0} frequency manually adjusted from note value {2} to: {1} Hz", (ci + 1), sampleRate, freqFromIniStr), MsgType.INFO));
-						}
-                        else
-                        {
-							noteIndex = ModUtils.NOTE_VALUE_C2;
-							sampleRate = (int)Math.Round(SysFreq / (ModUtils.PeriodsRange[noteIndex] * 2));
-							OnReportProgress (new EventReportProgressArgs (String.Format ("Sample {0} frequency defaults to C2 frequency {1} Hz", (ci + 1), sampleRate), MsgType.INFO));
-                            
-                        }
-
-						float ret=0;
-						Bass.BASS_ChannelGetAttribute(handle,BASSAttribute.BASS_ATTRIB_SRC,ref ret);
-						//Console.WriteLine("BASS_ATTRIB_SRC " + ret);
-
-						int sincPoints = instruments[ci].Samples[0].SincInterpolationPoints;
-
-						if ((int)ret != sincPoints)
-						{
-							OnReportProgress(new EventReportProgressArgs(String.Format("Altering number of Sinc Interpolation Points to {0}", sincPoints)));
-							Bass.BASS_ChannelSetAttribute(handle,BASSAttribute.BASS_ATTRIB_SRC, (float)sincPoints);
-
-							Bass.BASS_ChannelGetAttribute(handle,BASSAttribute.BASS_ATTRIB_SRC,ref ret);
-							//Console.WriteLine("BASS_ATTRIB_SRC_NEW " + ret);
-
-							if ((int)ret != sincPoints)
-							{
-								throw new ApplicationException("Failed to set number of Sinc Interpolation Points");
-							}
-						}
-							
-                        int mixer = BassWrapper.PlugChannelToMixer (handle, sampleRate, 1, 8);
-						
-                        if (Settings.VolumeScalingMode == VOLUME_SCALING_MODE.SAMPLE && instruments[ci].Samples[0].Volume != 1.0f)
-                        {
-                            OnReportProgress(new EventReportProgressArgs(String.Format("Ramping sample volume to value {0}", instruments[ci].Samples[0].Volume)));
-                            BassWrapper.AdjustSampleVolume(handle, mixer, instruments[ci].Samples[0].Volume);
-                        }
-
-                        Stream stream = BassWrapper.GetModEncodedSample(mixer, sampleLength, Settings.ForceProTrackerCompatibility);
-
-                        Bass.BASS_StreamFree(handle);
-
-                        Bass.BASS_StreamFree(mixer);
-
-                        int originalChans = bassChannelInfo.chans;
-
-                        int originalBps = origres;
-
-                        modUtils.StoreSampleInfo(ci, (int)sampleLength, (int)stream.Length, sampleRate, originalChans, originalBps, 
-                            instruments[ci].Samples[0].RelNoteNumber, instruments[ci].Samples[0].FineTune, instruments[ci].Samples[0].Transpose);
-
-                        if (stream.Length > maxSampleLengthMOD)
-                        {
-							throw new ApplicationException(String.Format("Sample number {0} is too large: max size for mod is {1}. Current length is {2}", (ci + 1), maxSampleLengthMOD, stream.Length));
-                        }
-
-                        // sample data will be stored only if sample doesn't exceed length of 65536 bytes
-                        sampleData = Utility.GetBytesFromStream(stream, stream.Length);
-
-                        stream.Close();
-                    }
-
-                }
-                catch (Exception e)
-                {
-                    OnReportProgress(new EventReportProgressArgs(e.Message, MsgType.ERROR));
-                }
 
                 if (instruments[ci].Samples.Length > 0)
                 {
+                    try
+                    {
+                        SampleStreamInfo originalSample = xrnsManager.GetSampleStreamInfo(ci, 0);
+                        if (originalSample.Format != FORMAT.NONE)
+                        {
+                            int handle = BassWrapper.GetBassStream(originalSample);
+                            BASS_CHANNELINFO bassChannelInfo = BassWrapper.GetBassChannelInfo(handle);
+                            int origres = bassChannelInfo.origres == 0 ? 8 : bassChannelInfo.origres;
+                            long sampleLength = Bass.BASS_ChannelGetLength(handle);
+
+                            int sampleRate = 8363;
+                            string freqFromIniStr = instruments[ci].Samples[0].SampleFreq;
+                            if (string.Equals(freqFromIniStr, "High", StringComparison.OrdinalIgnoreCase))
+                                sampleRate = (int)Math.Round(SysFreq / (ModUtils.PeriodsRange[ModUtils.NOTE_VALUE_C3] * 2));
+                            else if (string.Equals(freqFromIniStr, "Max", StringComparison.OrdinalIgnoreCase) || string.Equals(freqFromIniStr, "Maximum", StringComparison.OrdinalIgnoreCase))
+                                sampleRate = (int)Math.Round(SysFreq / (ModUtils.PeriodsRange[noteIndexMax] * 2));
+                            else if (int.TryParse(freqFromIniStr, out int customFreq) && customFreq > 0)
+                                sampleRate = customFreq;
+                            else
+                                sampleRate = (int)Math.Round(SysFreq / (ModUtils.PeriodsRange[ModUtils.NOTE_VALUE_C2] * 2));
+
+                            int mixer = BassWrapper.PlugChannelToMixer(handle, sampleRate, 1, 8);
+                            if (Settings.VolumeScalingMode == VOLUME_SCALING_MODE.SAMPLE && instruments[ci].Samples[0].Volume != 1.0f)
+                            {
+                                BassWrapper.AdjustSampleVolume(handle, mixer, instruments[ci].Samples[0].Volume);
+                            }
+
+                            Stream stream = BassWrapper.GetModEncodedSample(mixer, sampleLength, Settings.ForceProTrackerCompatibility);
+                            Bass.BASS_StreamFree(handle);
+                            Bass.BASS_StreamFree(mixer);
+
+                            modUtils.StoreSampleInfo(ci, (int)sampleLength, (int)stream.Length, sampleRate, bassChannelInfo.chans, origres,
+                                instruments[ci].Samples[0].RelNoteNumber, instruments[ci].Samples[0].FineTune, instruments[ci].Samples[0].Transpose);
+
+                            // 更新 ConvertedSongData 状态
+                            if (ConvertedSongData.Instruments[ci].Samples.Length > 0)
+                            {
+                                ConvertedSongData.Instruments[ci].Samples[0].SampleFreq = sampleRate.ToString();
+                            }
+
+                            if (stream.Length > maxSampleLengthMOD)
+                            {
+                                OnReportProgress(new EventReportProgressArgs(
+                                    $"采样 [{ci + 1}] 长度超限: {stream.Length} > {maxSampleLengthMOD}。执行截断以保证兼容性。", 
+                                    MsgType.WARNING));
+                                sampleData = new byte[maxSampleLengthMOD];
+                                stream.Seek(0, SeekOrigin.Begin);
+                                stream.Read(sampleData, 0, maxSampleLengthMOD);
+                            }
+                            else
+                            {
+                                sampleData = Utility.GetBytesFromStream(stream, stream.Length);
+                            }
+                            stream.Close();
+                        }
+                    }
+                    catch (Exception ex)
+                    {
+                        OnReportProgress(new EventReportProgressArgs($"采样 [{ci + 1}] 转换发生严重异常，已跳过并置空: {ex.Message}", MsgType.ERROR, ex));
+                        sampleData = new byte[0];
+                    }
+
+                    // 写入采样头信息
                     Array.Copy(Utility.GetBytesFromString(instruments[ci].Name, 22), 0, sampleInfo, offset, 22);
-
                     offset += 22;
-
-                    // stored as a word number in big endian
-                    Utility.PutInt2InByteArray((sampleData.Length / 2), true, sampleInfo, offset);
-
+                    Utility.PutInt2InByteArray(sampleData.Length / 2, true, sampleInfo, offset);
                     offset += 2;
-
-                    // for any doubt just see in mod specs how fineTune is stored
-                    sampleInfo[offset++] = (byte)(modUtils.GetSampleFineTune(ci) >> 4 & 0x0F);
-
-                    // default volume
+                    sampleInfo[offset++] = (byte)((modUtils.GetSampleFineTune(ci) >> 4) & 0x0F);
                     sampleInfo[offset++] = instruments[ci].Samples[0].DefaultVolume;
 
-                    //if (ModUtil.IsLoopSample(instruments[ci].Samples[0].LoopMode))
-                    if (sampleData.Length > 0 &&
-                        instruments[ci].Samples[0].LoopMode.Equals("Off", StringComparison.OrdinalIgnoreCase) == false)
+                    if (sampleData.Length > 0 && !string.Equals(instruments[ci].Samples[0].LoopMode, "Off", StringComparison.OrdinalIgnoreCase))
                     {
                         Utility.PutInt2InByteArray(modUtils.GetLoopValue(instruments[ci].Samples[0].LoopStart, ci), true, sampleInfo, offset);
-
                         offset += 2;
-
                         Utility.PutInt2InByteArray(modUtils.GetLoopValue(instruments[ci].Samples[0].LoopEnd - instruments[ci].Samples[0].LoopStart, ci), true, sampleInfo, offset);
-
                         offset += 2;
                     }
                     else
                     {
                         offset += 4;
                     }
-
                     ms4SampleData.Write(sampleData, 0, sampleData.Length);
                 }
                 else
                 {
                     offset += 30;
                 }
-                
             }
 
-            //xrnsReader.FreeResources();
-
             ms4SampleData.Seek(0, SeekOrigin.Begin);
-
             byte[] sampleChunkData = Utility.GetBytesFromStream(ms4SampleData, ms4SampleData.Length);
-
-            allSampleData = new byte[sampleInfoSize + sampleChunkData.Length];
-
+            byte[] allSampleData = new byte[sampleInfoSize + sampleChunkData.Length];
             Array.Copy(sampleInfo, 0, allSampleData, 0, sampleInfo.Length);
-
             Array.Copy(sampleChunkData, 0, allSampleData, sampleInfoSize, sampleChunkData.Length);
-
             return allSampleData;
         }
 
         private byte[] GetSongLengthData(int numPatterns)
         {
-            byte[] data = new byte[2];
-
-            const int byteFixed = 0x7F;
-
-            int offset = 0;
-
-            data[offset++] = (byte)numPatterns;
-            data[offset] = byteFixed;
-
-            return data;
+            return new byte[] { (byte)numPatterns, 0x7F };
         }
 
         private byte[] GetPatternSequenceData(byte[] patternOrderTable)
         {
-            const int patternSeqLen = 128;
-
-            byte[] data = new byte[patternSeqLen];
-
-            int offset = 0;
-
-            for (int i = 0; i < patternOrderTable.Length; i++)
-            {
-                data[offset++] = patternOrderTable[i];
-            }
-
+            byte[] data = new byte[128];
+            Array.Copy(patternOrderTable, 0, data, 0, Math.Min(patternOrderTable.Length, 128));
             return data;
-
         }
 
-
-        private byte[] GetAllPatternsData(PatternData[] patternsData, InstrumentData[] instruments, 
-            int numChannels, int numMasterTrackColumns, byte[] patternSequences)
+        private byte[] GetAllPatternsData(PatternData[] patternsData, InstrumentData[] instruments, int numChannels, int numMasterTrackColumns, byte[] patternSequences)
         {
-            int maxPatternNumberToStore = 0;
-
-            foreach (int value in patternSequences)
-                if (maxPatternNumberToStore < value) maxPatternNumberToStore = value;
-
+            int maxPatternNumberToStore = patternSequences.Max(v => (int)v);
             MemoryStream patternsStreamData = new MemoryStream();
-
-            /*
-            for (int i = 0; i <= maxPatternNumberToStore; i++)
-            {
-                OnReportProgress(new EventReportProgressArgs(String.Format("Processing pattern {0}/{1}", i, maxPatternNumberToStore)));
-
-                byte[] data = GetPatternData(patternsData[i], numChannels, numMasterTrackColumns);
-
-                patternsStreamData.Write(data, 0, data.Length);
-            }
-            */
-
-            // patterns are processed following predefinied sequence in order to keep correct period values
             byte[] distinctPatternSequences = patternSequences.Distinct().ToArray();
 
-            for (int i = 0; i <= maxPatternNumberToStore; i++)
+            for (int i = 0; i < distinctPatternSequences.Length; i++)
             {
                 int currentPattern = distinctPatternSequences[i];
+                if (currentPattern >= patternsData.Length) continue;
 
-                OnReportProgress(new EventReportProgressArgs(String.Format("Processing pattern {0}/{1}", currentPattern, maxPatternNumberToStore)));
-
-                byte[] data = GetPatternData(patternsData[currentPattern], numChannels, numMasterTrackColumns);
-
-                patternsStreamData.Seek(data.Length * distinctPatternSequences[i], SeekOrigin.Begin);
-
+                OnReportProgress(new EventReportProgressArgs($"转换 Pattern [{currentPattern}/{maxPatternNumberToStore}]"));
+                byte[] data = GetPatternData(patternsData[currentPattern], currentPattern, numChannels, numMasterTrackColumns);
+                patternsStreamData.Seek(data.Length * currentPattern, SeekOrigin.Begin);
                 patternsStreamData.Write(data, 0, data.Length);
             }
-
 
             return patternsStreamData.ToArray();
         }
 
-        private byte[] GetPatternData(PatternData patternData, int numChannels, int numMasterTrackColumns)
+        private byte[] GetPatternData(PatternData patternData, int patternIndex, int numChannels, int numMasterTrackColumns)
         {
             const int numRows4Pattern = 64;
             const int totalData4EachTrackLine = 4;
-
-            int maxTrackLinesInPattern = numRows4Pattern * numChannels;
-
             byte[] data = new byte[numRows4Pattern * totalData4EachTrackLine * numChannels];
-
-            int cyclesToDo = patternData.NumRows * numChannels;
-
-            if (cyclesToDo > maxTrackLinesInPattern) cyclesToDo = maxTrackLinesInPattern;
-
-            int offset = 0;
-
-            //int currentMasterTrackColumnToParse = 0;
-            byte[] masterTrackCommand = new byte[2];
-            bool isMasterTrackCommandUsed = false;
-
-            // force number of mastertrack columns to parse at x value; any column beyond the x value will be ignored
-            const int maxMasterTrackColumnToParse = 0;
-
-            int numMasterTrackColumnsToParse = maxMasterTrackColumnToParse;
-
-            // numMasterTrackColumns -- count of mt columns in module
-            // numMasterTrackColumnsToParse -- count of mt columns to parse
-            if (numMasterTrackColumnsToParse > numMasterTrackColumns)
-                numMasterTrackColumnsToParse = numMasterTrackColumns;
-
-            int currentMasterTrackIndex = 0;
-            int masterTrackIndexLimitForCurrentRow = 0;
+            int cyclesToDo = Math.Min(patternData.NumRows * numChannels, numRows4Pattern * numChannels);
 
             for (int i = 0; i < cyclesToDo; i++)
             {
-                modUtils.ComputeTickPerRowForCurrentLine(patternData.TracksLineData, i, numChannels);
-
                 int currentRow = i / numChannels;
-                int currentChannel = i % numChannels + 1;
+                int currentChannel = (i % numChannels) + 1;
+                int offset = i * totalData4EachTrackLine;
 
-                if (currentChannel == 1)
+                try
                 {
-                    if (isMasterTrackCommandUsed)
-                    {
-                        string errorMessage = string.Format("row {0}, channel {1}: {2}", currentRow, currentChannel, "Some MasterTrack command were not used due to missing free command effects slots");
-                        OnReportProgress(new EventReportProgressArgs(errorMessage, MsgType.ERROR));
-                    }
-                    //currentMasterTrackColumnToParse = 0;
-                    isMasterTrackCommandUsed = false;
-                    currentMasterTrackIndex = currentRow * numMasterTrackColumns;
-                    masterTrackIndexLimitForCurrentRow = currentMasterTrackIndex + numMasterTrackColumnsToParse;
+                    modUtils.ComputeTickPerRowForCurrentLine(patternData.TracksLineData, i, numChannels);
                 }
-
-                while (currentMasterTrackIndex < masterTrackIndexLimitForCurrentRow && !isMasterTrackCommandUsed)
+                catch (Exception ex)
                 {
-                    MasterTrackLineData masterTrackLineData = patternData.MasterTrackLineData[currentMasterTrackIndex];
-
-                    if (masterTrackLineData.IsSet)
-                    {
-                        masterTrackCommand = modUtils.GetCommandsFromMasterTrack(masterTrackLineData.EffectNumber, masterTrackLineData.EffectValue);
-
-                        // test
-                        //masterTrackCommand = new byte[] { 1, 5 };
-
-                        if (masterTrackCommand[0] + masterTrackCommand[1] > 0)
-                        {
-                            isMasterTrackCommandUsed = true;
-                            //break;
-                        }
-                    }
-
-                    //currentMasterTrackColumnToParse++;
-                    currentMasterTrackIndex++;
+                    OnReportProgress(new EventReportProgressArgs("计算 TickPerRow 发生异常", patternIndex, currentRow, currentChannel, ex));
                 }
 
                 TrackLineData trackLineData = patternData.TracksLineData[i];
-
-                offset = i * totalData4EachTrackLine;
-
                 int sampleNumber = 0;
                 int period = 0;
                 int effectNum = 0;
                 int effectVal = 0;
 
-                // check if any effect command used on this row;
-                // otherwise, tries to transpose some renoise volume commands to mod effect command
-                bool isEffectCommandUsed = false;
-
-                if (trackLineData.IsSet || isMasterTrackCommandUsed)
+                if (trackLineData.IsSet)
                 {
-                    if (trackLineData.Instrument != null)
+                    // 1. Instrument
+                    if (!string.IsNullOrEmpty(trackLineData.Instrument))
                     {
-                        sampleNumber = Int16.Parse(trackLineData.Instrument, System.Globalization.NumberStyles.HexNumber) + 1;
+                        if (short.TryParse(trackLineData.Instrument, System.Globalization.NumberStyles.HexNumber, null, out short parsedInst))
+                        {
+                            sampleNumber = parsedInst + 1;
+                        }
+                        else
+                        {
+                            OnReportProgress(new EventReportProgressArgs($"Instrument 非法字符: '{trackLineData.Instrument}'", patternIndex, currentRow, currentChannel));
+                        }
                     }
 
-                    if (trackLineData.Note != null)
+                    // 2. Note
+                    if (!string.IsNullOrEmpty(trackLineData.Note))
                     {
                         try
                         {
-                            bool isTonePortamentoTriggered = false;
-
-                            isTonePortamentoTriggered = modUtils.IsTonePortamentoTriggered(trackLineData.EffectNumber, trackLineData.Volume, trackLineData.Panning);                            
-
-                            period = modUtils.GetModNote(trackLineData.Note, sampleNumber - 1, currentChannel - 1, isTonePortamentoTriggered);
+                            bool isTonePorta = modUtils.IsTonePortamentoTriggered(trackLineData.EffectNumber, trackLineData.Volume, trackLineData.Panning);
+                            period = modUtils.GetModNote(trackLineData.Note, sampleNumber - 1, currentChannel - 1, isTonePorta);
                         }
-                        catch (Exception e)
-                        {                                                        
-                            string errorMessage = string.Format("row {0}, instrument {1}, channel {2}: {3}", currentRow, (sampleNumber-1), currentChannel, e.Message);
-                            OnReportProgress(new EventReportProgressArgs(errorMessage, MsgType.ERROR));
+                        catch (Exception ex)
+                        {
+                            period = 0; // 发生音高越界或非法时清零，确保后续能够继续播放
+                            OnReportProgress(new EventReportProgressArgs($"Note 转换跳过: '{trackLineData.Note}', 原因: {ex.Message}", patternIndex, currentRow, currentChannel, ex));
                         }
                     }
 
-                    // means for effect value too
-                    if (trackLineData.EffectNumber != null)
+                    // 3. Effects / Volume 翻译
+                    try
                     {
-                        try
+                        if (!string.IsNullOrEmpty(trackLineData.EffectNumber))
                         {
                             byte[] values = modUtils.GetModEffect(trackLineData.EffectNumber, trackLineData.EffectValue, sampleNumber, currentChannel - 1, period != 0);
-                            if ((values[0] + values[1]) > 0)
-                            {
-                                isEffectCommandUsed = true;
-                                effectNum = values[0];
-                                effectVal = values[1];
-                            }
+                            effectNum = values[0];
+                            effectVal = values[1];
                         }
-                        catch (ConversionException e)
+                        else if (!string.IsNullOrEmpty(trackLineData.Volume))
                         {
-                            string errorMessage = string.Format("row {0}, channel {1}: {2}", currentRow, currentChannel, e.Message);
-                            OnReportProgress(new EventReportProgressArgs(errorMessage, MsgType.ERROR));
+                            byte[] values = modUtils.TransposeVolumeToCommandEffect(trackLineData.Volume, sampleNumber, currentChannel - 1, period != 0);
+                            effectNum = values[0];
+                            effectVal = values[1];
                         }
                     }
-
-                    // check for any volume / panning command to transpose
-                    if (isEffectCommandUsed == false)
+                    catch (Exception ex)
                     {
-                        // volume column
-                        if (trackLineData.Volume != null)
-                        {
-                            try
-                            {
-                                byte[] values = modUtils.TransposeVolumeToCommandEffect(trackLineData.Volume, sampleNumber, currentChannel -1, period != 0);
-                                if ((values[0] + values[1]) > 0)
-                                {
-                                    isEffectCommandUsed = true;
-                                    effectNum = values[0];
-                                    effectVal = values[1];
-                                }
-                            }
-                            catch (ConversionException e)
-                            {
-                                string errorMessage = string.Format("row {0}, channel {1}: {2}", currentRow, currentChannel, e.Message);
-                                OnReportProgress(new EventReportProgressArgs(errorMessage, MsgType.ERROR));
-                            }
-                        }
-                        // delay column
-                        if (isEffectCommandUsed == false && trackLineData.Delay != null)
-                        {
-                            try
-                            {
-                                byte[] values = modUtils.TransposeDelayToCommandEffect(trackLineData.Delay);
-                                if ((values[0] + values[1]) > 0)
-                                {
-                                    isEffectCommandUsed = true;
-                                    effectNum = values[0];
-                                    effectVal = values[1];
-                                }
-                            }
-                            catch (ConversionException e)
-                            {
-                                string errorMessage = string.Format("row {0}, channel {1}: {2}", currentRow, currentChannel, e.Message);
-                                OnReportProgress(new EventReportProgressArgs(errorMessage, MsgType.ERROR));
-                            }
-                        }
-                        // panning column
-                        if (isEffectCommandUsed == false && trackLineData.Panning != null)
-                        {
-                            try
-                            {
-                                byte[] values = modUtils.TransposePanningToCommandEffect(trackLineData.Panning, sampleNumber, currentChannel - 1, period != 0);
-                                if ((values[0] + values[1]) > 0)
-                                {
-                                    isEffectCommandUsed = true;
-                                    effectNum = values[0];
-                                    effectVal = values[1];
-                                }
-                            }
-                            catch (ConversionException e)
-                            {
-                                string errorMessage = string.Format("row {0}, channel {1}: {2}", currentRow, currentChannel, e.Message);
-                                OnReportProgress(new EventReportProgressArgs(errorMessage, MsgType.ERROR));
-                            }
-                        }                        
-                        // apply global commands to the current effect column
-                        if (isMasterTrackCommandUsed && !isEffectCommandUsed)
-                        {
-                            isEffectCommandUsed = true;
-                            effectNum = masterTrackCommand[0];
-                            effectVal = masterTrackCommand[1];
-
-                            //currentMasterTrackColumnToParse++;
-                            //currentMasterTrackIndex++;
-                            isMasterTrackCommandUsed = false;
-                        } 
+                        effectNum = 0;
+                        effectVal = 0;
+                        OnReportProgress(new EventReportProgressArgs($"效果器指令翻译失败，已忽略: {ex.Message}", patternIndex, currentRow, currentChannel, ex));
                     }
-
                 }
 
-                data[offset] = (byte)((sampleNumber & 0xf0) + ((period & 0xf00) >> 8));
-                data[offset + 1] = (byte)(System.Convert.ToByte(period & 0xff));
-                data[offset + 2] = (byte)(System.Convert.ToByte(((sampleNumber & 0xf) << 4) + (effectNum)));
-                data[offset + 3] = (byte)(effectVal);
+                // 同步记录至 ConvertedSongData 用于 Diff 比对
+                if (ConvertedSongData.Patterns != null && 
+                    patternIndex < ConvertedSongData.Patterns.Length && 
+                    ConvertedSongData.Patterns[patternIndex].TracksLineData != null && 
+                    i < ConvertedSongData.Patterns[patternIndex].TracksLineData.Length)
+                {
+                    ConvertedSongData.Patterns[patternIndex].TracksLineData[i].Note = period > 0 ? period.ToString() : null;
+                    ConvertedSongData.Patterns[patternIndex].TracksLineData[i].Instrument = sampleNumber > 0 ? sampleNumber.ToString("X2") : null;
+                    ConvertedSongData.Patterns[patternIndex].TracksLineData[i].EffectNumber = effectNum.ToString("X1");
+                    ConvertedSongData.Patterns[patternIndex].TracksLineData[i].EffectValue = effectVal.ToString("X2");
+                }
 
+                data[offset] = (byte)((sampleNumber & 0xF0) | ((period & 0x0F00) >> 8));
+                data[offset + 1] = (byte)(period & 0xFF);
+                data[offset + 2] = (byte)(((sampleNumber & 0x0F) << 4) | (effectNum & 0x0F));
+                data[offset + 3] = (byte)effectVal;
             }
 
             return data;
@@ -685,22 +359,9 @@ namespace Xrns2XMod
 
         private byte[] GetChannelsNumData(int numChannels)
         {
+            string channelTag = numChannels == 4 ? "M.K." : $"{numChannels}CHN";
             byte[] data = new byte[4];
-
-            char[] ncstr = new char[4];
-
-            if (numChannels == 4)
-            {
-                ncstr = "M.K.".ToCharArray();
-            }
-            else
-            {
-                ncstr = ((numChannels.ToString() + "CHN")).ToCharArray();
-            }
-            byte[] buffer = Utility.GetBytesFromString(new string(ncstr, 0, ncstr.Length), 4);
-
-            Array.Copy(buffer, 0, data, 0, buffer.Length);
-
+            Array.Copy(Utility.GetBytesFromString(channelTag, 4), 0, data, 0, 4);
             return data;
         }
     }
