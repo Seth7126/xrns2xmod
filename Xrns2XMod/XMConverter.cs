@@ -63,26 +63,46 @@ namespace Xrns2XMod
         public byte[] Convert(SongData songData)
         {
             MemoryStream songDataStream = new MemoryStream();
-
             int ticksPerRow = Settings.TicksRow;
-
             xmUtils = new XMUtils(songData, ticksPerRow);
 
-            byte[] xmHeader = this.GetXMHeaderData(songData, ticksPerRow);
+            // 建立快照副本
+            ConvertedSongData = CloneSongData(songData);
 
-            byte[] instruments = this.GetAllInstrumentsData(songData.Instruments);
-
-            byte[] patterns = this.GetAllPatternsData(songData.Patterns, songData.Instruments, songData.NumChannels, songData.NumMasterTracksColumns);
+            byte[] xmHeader = GetXMHeaderData(songData, ticksPerRow);
+            byte[] instruments = GetAllInstrumentsData(songData.Instruments);
+            byte[] patterns = GetAllPatternsData(songData.Patterns, songData.Instruments, songData.NumChannels, songData.NumMasterTracksColumns);
 
             songDataStream.Write(xmHeader, 0, xmHeader.Length);
-
             songDataStream.Write(patterns, 0, patterns.Length);
-
             songDataStream.Write(instruments, 0, instruments.Length);
 
             return songDataStream.ToArray();
         }
+        private SongData CloneSongData(SongData source)
+        {
+            SongData clone = source;
+            if (source.Instruments != null)
+            {
+                clone.Instruments = source.Instruments.Select(inst => new InstrumentData
+                {
+                    Name = inst.Name,
+                    KeyMap = inst.KeyMap != null ? (int[])inst.KeyMap.Clone() : null,
+                    Samples = inst.Samples != null ? inst.Samples.Select(s => s).ToArray() : new SampleData[0]
+                }).ToArray();
+            }
 
+            if (source.Patterns != null)
+            {
+                clone.Patterns = source.Patterns.Select(p => new PatternData
+                {
+                    NumRows = p.NumRows,
+                    TracksLineData = p.TracksLineData != null ? (TrackLineData[])p.TracksLineData.Clone() : null,
+                    MasterTrackLineData = p.MasterTrackLineData != null ? (MasterTrackLineData[])p.MasterTrackLineData.Clone() : null
+                }).ToArray();
+            }
+            return clone;
+        }
 
         public byte[] GetXMHeaderData(SongData songData, int ticksPerRow)
         {
