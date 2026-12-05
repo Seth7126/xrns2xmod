@@ -297,11 +297,12 @@ namespace Xrns2XMod
                     }
                     catch (Exception e)
                     {
-                        OnReportProgress(new EventReportProgressArgs(e.Message, MsgType.ERROR));
-
-                        throw e;
+                        OnReportProgress(new EventReportProgressArgs(
+                            $"乐器 [{ci + 1}], 采样 [{si + 1}] 转换异常，跳过该采样: {e.Message}", 
+                            MsgType.ERROR, e));
+                        encodedSample[si] = null;
+                        sampleLength = 0;
                     }
-
                     sampleHeaderBuffer = GetSampleHeaderData(instrumentsData[ci].Samples[si], baseNote, fineTune,  sampleLength, bps, chans, sampleRate);
 
                     outputStream.Write(sampleHeaderBuffer, 0, sampleHeaderBuffer.Length);
@@ -660,10 +661,12 @@ namespace Xrns2XMod
                             xmNote = XMUtils.GetXMNote(trackLineData.Note);
                             compressionValue = (byte)(compressionValue + noteBit);
                         }
-                        catch (ConversionException e)
+                        catch (Exception e)
                         {                                                        
-                            string errorMessage = string.Format("row {0}, channel {1}: {2}", currentRow, currentChannel, e.Message);
-                            OnReportProgress(new EventReportProgressArgs(errorMessage, MsgType.ERROR));
+                            xmNote = 0;
+                            OnReportProgress(new EventReportProgressArgs(
+                                $"Note 转换失败: '{trackLineData.Note}'", 
+                                null, currentRow, currentChannel, e));
                         }
                     }
                     if (trackLineData.Instrument != null)
