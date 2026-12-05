@@ -265,7 +265,128 @@ namespace Xrns2XMod
 
             return patternSequence;
         }
-
+#if RENOISE_37  
+        private InstrumentData[] GetInstrumentsData(RenoiseInstrument[] renoiseInstruments)  
+        {  
+            InstrumentData[] instrumentsData = new InstrumentData[renoiseInstruments.Length];  
+  
+            for (int ci = 0; ci < instrumentsData.Length; ci++)  
+            {  
+                instrumentsData[ci].Name = Utility.NullToString(renoiseInstruments[ci].Name);  
+  
+                InstrumentSampleEnvelopes envelopes = renoiseInstruments[ci].SampleEnvelopes;  
+  
+                if (envelopes != null)  
+                {  
+                    InstrumentPlayerEnvelope vol = envelopes.Volume;  
+                    if (vol != null)  
+                    {  
+                        instrumentsData[ci].VolumeEnabled = vol.IsActive;  
+                        if (vol.Nodes != null && vol.Nodes.Points != null)  
+                            instrumentsData[ci].EnvVolumePoints = vol.Nodes.Points;  
+                        instrumentsData[ci].VolumeFadeOut = vol.Decay;  
+                        instrumentsData[ci].VolumeSustainEnabled = vol.SustainIsActive;  
+                        instrumentsData[ci].VolumeSustainPoint = vol.SustainPos;  
+                        instrumentsData[ci].VolumeLoopEnabled = vol.LoopMode != InstrumentPlayerEnvelopeLoopMode.Off;  
+                        instrumentsData[ci].VolumeLoopStart = vol.LoopStart;  
+                        instrumentsData[ci].VolumeLoopEnd = vol.LoopEnd;  
+                    }  
+  
+                    InstrumentPlayerEnvelope pan = envelopes.Pan;  
+                    if (pan != null)  
+                    {  
+                        instrumentsData[ci].PanningEnabled = pan.IsActive;  
+                        if (pan.Nodes != null && pan.Nodes.Points != null)  
+                            instrumentsData[ci].EnvPanningPoints = pan.Nodes.Points;  
+                        instrumentsData[ci].PanningSustainEnabled = pan.SustainIsActive;  
+                        instrumentsData[ci].PanningSustainPoint = pan.SustainPos;  
+                        instrumentsData[ci].PanningLoopEnabled = pan.LoopMode != InstrumentPlayerEnvelopeLoopMode.Off;  
+                        instrumentsData[ci].PanningLoopStart = pan.LoopStart;  
+                        instrumentsData[ci].PanningLoopEnd = pan.LoopEnd;  
+                    }  
+                }  
+  
+                // keymap - only noteOn are taken  
+                instrumentsData[ci].KeyMap = new int[120];  
+  
+                bool sampleExists = renoiseInstruments[ci].Samples != null  
+                    && renoiseInstruments[ci].Samples.Sample != null;  
+  
+                if (sampleExists)  
+                {  
+                    SampleSplitMapping[] noteOnMappings =  
+                        (renoiseInstruments[ci].SampleSplitMap != null  
+                         && renoiseInstruments[ci].SampleSplitMap.NoteOnMappings != null)  
+                        ? renoiseInstruments[ci].SampleSplitMap.NoteOnMappings.NoteOnMapping  
+                        : null;  
+  
+                    if (noteOnMappings != null)  
+                    {  
+                        foreach (SampleSplitMapping mapping in noteOnMappings)  
+                        {  
+                            int noteEnd = Math.Min(mapping.NoteEnd, 119);  
+                            for (int i = mapping.NoteStart; i <= noteEnd; i++)  
+                                instrumentsData[ci].KeyMap[i] = mapping.SampleIndex;  
+                        }  
+                    }  
+  
+                    instrumentsData[ci].Samples = GetSamplesData(renoiseInstruments[ci].Samples.Sample, noteOnMappings);  
+                }  
+                else  
+                {  
+                    instrumentsData[ci].Samples = new SampleData[0];  
+                }  
+            }  
+  
+            return instrumentsData;  
+        }  
+  
+        private SampleData[] GetSamplesData(InstrumentSample[] renoiseSamples, SampleSplitMapping[] noteOnMappings)  
+        {  
+            const int DefaultSampleVolume = 64;  
+            const int DefaultSincInterpolationPoints = 2; //BASS uses this as default  
+  
+            SampleData[] samples = new SampleData[renoiseSamples.Length];  
+  
+            for (int si = 0; si < samples.Length; si++)  
+            {  
+                samples[si].Name = renoiseSamples[si].Name;  
+                samples[si].Volume = Math.Abs(renoiseSamples[si].Volume);  
+                samples[si].LoopStart = renoiseSamples[si].LoopStart;  
+                samples[si].LoopEnd = renoiseSamples[si].LoopEnd;  
+                samples[si].Panning = renoiseSamples[si].Panning;  
+                samples[si].FineTune = renoiseSamples[si].Finetune;  
+                samples[si].LoopMode = renoiseSamples[si].LoopMode.ToString();  
+                samples[si].Transpose = renoiseSamples[si].Transpose;  
+                samples[si].RelNoteNumber = renoiseSamples[si].BaseNote;  
+                samples[si].DefaultVolume = DefaultSampleVolume;  
+                samples[si].SincInterpolationPoints = DefaultSincInterpolationPoints;  
+            }  
+  
+            // SampleSplitMapping might be not of the same length of InstrumentSample  
+            if (noteOnMappings != null)  
+            {  
+                bool warningKeyMapFound = false;  
+  
+                foreach (SampleSplitMapping mapping in noteOnMappings)  
+                {  
+                    int sampleIndex = mapping.SampleIndex;  
+                    if (sampleIndex < 0 || sampleIndex >= samples.Length)  
+                        continue;  
+  
+                    if (samples[sampleIndex].RelNoteNumber == 0)  
+                        samples[sampleIndex].RelNoteNumber = (sbyte)mapping.BaseNote;  
+                    else if (mapping.BaseNote != samples[sampleIndex].RelNoteNumber)  
+                        warningKeyMapFound = true;  
+                }  
+  
+                if (warningKeyMapFound)  
+                    OnReportProgress(new EventReportProgressArgs("Found Keymaps with same samples and different basenote", MsgType.WARNING));  
+            }  
+  
+            return samples;  
+        }  
+#else 
         private InstrumentData[] GetInstrumentsData(RenoiseInstrument[] renoiseInstruments)
         {
             InstrumentData[] instrumentsData = new InstrumentData[renoiseInstruments.Length];
@@ -440,7 +561,7 @@ namespace Xrns2XMod
 
             return samples;
         }
-
+#endif
         private PatternData[] GetPatternData(Pattern[] renoisePatterns, SequencerTrack[] sequencerTracks, int numMasterTrackColumns)
         {
             PatternData[] patternsData = new PatternData[renoisePatterns.Length];
@@ -538,7 +659,7 @@ namespace Xrns2XMod
                 if (patternTrack.Lines != null)
                 {
                     // iterate all lines (and subcolumns) for current track
-                    foreach (PatternLineNode line in patternTrack.Lines)
+                    foreach (var line in patternTrack.Lines)
                     {
                         // row index starts from 0
                         int row = line.index;
@@ -557,7 +678,7 @@ namespace Xrns2XMod
                                 if (column > maxVisibleColumnIndex)
                                     continue;
 
-                                PatternLineNoteColumnNode noteColumn = noteColumnIterator.Value;
+                                var noteColumn = noteColumnIterator.Value; 
 
                                 string note = noteColumn.Note;
                                 string instrument = noteColumn.Instrument;
@@ -600,7 +721,7 @@ namespace Xrns2XMod
                                 if (column > 0 || column > maxVisibleColumnIndex)
                                     continue;
 
-                                PatternLineEffectColumnNode noteColumn = noteColumnIterator.Value;
+                                var noteColumn = noteColumnIterator.Value;
 
                                 string effectnumber = noteColumn.Number;
                                 string effectvalue = noteColumn.Value;
