@@ -60,26 +60,66 @@ namespace Xrns2XMod
          * INSTRUMENTS (HEADER, SAMPLE HEADER, SAMPLE DATA)
          * 
         */
+        // 在 XMConverter 类中增设 ConvertedSongData 属性及对样本、轨道的容错处理
+        
+        public SongData ConvertedSongData { get; private set; }
+        
+        private SongData CloneSongDataStructure(SongData source)
+        {
+            SongData target = new SongData();
+            target.Name = source.Name;
+            target.RestartPosition = source.RestartPosition;
+            target.NumChannels = source.NumChannels;
+            target.NumInstruments = source.NumInstruments;
+            target.NumMasterTracksColumns = source.NumMasterTracksColumns;
+            target.InitialBPM = source.InitialBPM;
+            target.LinesPerBeat = source.LinesPerBeat;
+            target.TicksPerLine = source.TicksPerLine;
+            target.SampleOffsetCompatibilityMode = source.SampleOffsetCompatibilityMode;
+            target.PitchCompatibilityMode = source.PitchCompatibilityMode;
+            target.PlaybackEngineVersion = source.PlaybackEngineVersion;
+            target.PatternOrderTable = (byte[])source.PatternOrderTable.Clone();
+        
+            target.Instruments = new InstrumentData[source.Instruments.Length];
+            for (int i = 0; i < source.Instruments.Length; i++)
+            {
+                target.Instruments[i] = source.Instruments[i];
+                if (source.Instruments[i].Samples != null)
+                {
+                    target.Instruments[i].Samples = new SampleData[source.Instruments[i].Samples.Length];
+                    Array.Copy(source.Instruments[i].Samples, target.Instruments[i].Samples, source.Instruments[i].Samples.Length);
+                }
+            }
+        
+            target.Patterns = new PatternData[source.Patterns.Length];
+            for (int p = 0; p < source.Patterns.Length; p++)
+            {
+                target.Patterns[p].NumRows = source.Patterns[p].NumRows;
+                target.Patterns[p].TracksLineData = new TrackLineData[source.Patterns[p].TracksLineData.Length];
+                Array.Copy(source.Patterns[p].TracksLineData, target.Patterns[p].TracksLineData, source.Patterns[p].TracksLineData.Length);
+                target.Patterns[p].MasterTrackLineData = new MasterTrackLineData[source.Patterns[p].MasterTrackLineData.Length];
+                Array.Copy(source.Patterns[p].MasterTrackLineData, target.Patterns[p].MasterTrackLineData, source.Patterns[p].MasterTrackLineData.Length);
+            }
+            return target;
+        }
+        
         public byte[] Convert(SongData songData)
         {
             MemoryStream songDataStream = new MemoryStream();
-
             int ticksPerRow = Settings.TicksRow;
-
             xmUtils = new XMUtils(songData, ticksPerRow);
-
+        
+            // 初始化转换后的镜像结构
+            this.ConvertedSongData = CloneSongDataStructure(songData);
+        
             byte[] xmHeader = this.GetXMHeaderData(songData, ticksPerRow);
-
             byte[] instruments = this.GetAllInstrumentsData(songData.Instruments);
-
             byte[] patterns = this.GetAllPatternsData(songData.Patterns, songData.Instruments, songData.NumChannels, songData.NumMasterTracksColumns);
-
+        
             songDataStream.Write(xmHeader, 0, xmHeader.Length);
-
             songDataStream.Write(patterns, 0, patterns.Length);
-
             songDataStream.Write(instruments, 0, instruments.Length);
-
+        
             return songDataStream.ToArray();
         }
 
@@ -275,13 +315,13 @@ namespace Xrns2XMod
                             
                         }
                     }
+                    // 替换 XMConverter.cs 的 GetAllInstrumentsData 内 catch 块：
                     catch (Exception e)
                     {
-                        OnReportProgress(new EventReportProgressArgs(e.Message, MsgType.ERROR));
-
-                        throw e;
+                        OnReportProgress(new EventReportProgressArgs(string.Format("乐器 {0} 采样 {1} 音频流处理失败，跳过该采样数据并写入静音头。", ci + 1, si + 1), e));
+                        encodedSample[si] = new MemoryStream(); // 注入空流，避免空引用
+                        sampleLength = 0;
                     }
-
                     sampleHeaderBuffer = GetSampleHeaderData(instrumentsData[ci].Samples[si], baseNote, fineTune,  sampleLength, bps, chans, sampleRate);
 
                     outputStream.Write(sampleHeaderBuffer, 0, sampleHeaderBuffer.Length);
@@ -633,6 +673,7 @@ namespace Xrns2XMod
                     bool isVolumeCommandUsed = false;
                     bool isPanningCommandUsed = false;
 
+                    // 在 GetPatternData 循环内部针对各字段包裹粒度捕获：
                     if (trackLineData.Note != null)
                     {
                         try
@@ -640,28 +681,40 @@ namespace Xrns2XMod
                             xmNote = XMUtils.GetXMNote(trackLineData.Note);
                             compressionValue = (byte)(compressionValue + noteBit);
                         }
-                        catch (ConversionException e)
-                        {                                                        
-                            string errorMessage = string.Format("row {0}, channel {1}: {2}", currentRow, currentChannel, e.Message);
-                            OnReportProgress(new EventReportProgressArgs(errorMessage, MsgType.ERROR));
+                        catch (Exception e)
+                        {
+                            OnReportProgress(new EventReportProgressArgs(string.Format("Pattern {0}, Row {1}, Channel {2}: 音符解析失败 '{3}'，已略过", patternIndex, currentRow, currentChannel, trackLineData.Note), e));
+                            xmNote = 0;
                         }
                     }
+                    
                     if (trackLineData.Instrument != null)
                     {
-                        compressionValue = (byte)(compressionValue + instrumentBit);
-                        xmInstrument = (byte)(Int16.Parse(trackLineData.Instrument, System.Globalization.NumberStyles.HexNumber) + 1);
-                        if (xmNote != 0)
+                        try
                         {
-                            int xmSample = xmUtils.GetPlayedSampleFromKeymap(xmNote, xmInstrument);                                                        
-                            // figure out which sample will play for this.
-                            if (instruments[xmInstrument - 1].Samples.Length > xmSample )
+                            xmInstrument = (byte)(Utility.ParseHexOrDefault(trackLineData.Instrument) + 1);
+                            compressionValue = (byte)(compressionValue + instrumentBit);
+                            if (xmNote != 0)
                             {
-                                playingSamplesMap[currentChannel] = instruments[xmInstrument - 1].Samples[xmSample];
+                                int xmSample = xmUtils.GetPlayedSampleFromKeymap(xmNote, xmInstrument);
+                                if (instruments[xmInstrument - 1].Samples.Length > xmSample)
+                                {
+                                    playingSamplesMap[currentChannel] = instruments[xmInstrument - 1].Samples[xmSample];
+                                }
                             }
-                            
-                        }                        
+                        }
+                        catch (Exception e)
+                        {
+                            OnReportProgress(new EventReportProgressArgs(string.Format("Pattern {0}, Row {1}, Channel {2}: 乐器编号解析异常 '{3}'", patternIndex, currentRow, currentChannel, trackLineData.Instrument), e));
+                            xmInstrument = 0;
+                        }
                     }
-                    
+                                // 转换完成后将实际写入模块的数据同步写回 ConvertedSongData：
+                    this.ConvertedSongData.Patterns[patternIndex].TracksLineData[i].Note = xmNote > 0 ? xmNote.ToString() : null;
+                    this.ConvertedSongData.Patterns[patternIndex].TracksLineData[i].Instrument = xmInstrument > 0 ? xmInstrument.ToString("X2") : null;
+                    this.ConvertedSongData.Patterns[patternIndex].TracksLineData[i].Volume = isVolumeCommandUsed ? xmVolume.ToString("X2") : null;
+                    this.ConvertedSongData.Patterns[patternIndex].TracksLineData[i].EffectNumber = isEffectCommandUsed ? xmEffectNumber.ToString("X2") : null;
+                    this.ConvertedSongData.Patterns[patternIndex].TracksLineData[i].EffectValue = isEffectCommandUsed ? xmEffectValue.ToString("X2") : null; 
                     // the currently playing sample in the channel
                     SampleData? currentlyPlayingSample = null;
                     if (playingSamplesMap.ContainsKey(currentChannel))
@@ -917,6 +970,7 @@ namespace Xrns2XMod
                     patternDataStream.WriteByte(emptyBit);
                 }
             }
+
 
             return patternDataStream.ToArray();
 
