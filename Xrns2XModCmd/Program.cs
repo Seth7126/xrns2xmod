@@ -1,50 +1,36 @@
-﻿using NDesk.Options;
+using NDesk.Options;
 using System;
-using System.Linq;
 using System.Collections.Generic;
 using System.IO;
-using System.Threading;
+using System.Linq;
+using Newtonsoft.Json;
 using Xrns2XMod;
 
 namespace Xrns2XModCmd
 {
     class Program
     {
-        const int freeSpaceForMessaging = 50;
-
-        const int cursorLeftPosition = freeSpaceForMessaging + 2;
-
-        static readonly string[] VOLUME_SCALING_AVAILABLE_MODE = new string[] { "N", "S", "C" };
-		static readonly string[] FORCE_PROTRACKER_COMPATIBILITY_AVAILABLE_MODE = new string[] { "N", "S", "H" };
+        private static bool isRedirected = false;
 
         private static void PrintUsage(OptionSet p)
         {
             Console.WriteLine("usage:");
             Console.WriteLine("Xrns2XmodCmd.exe <input-file> [options]");
             Console.WriteLine("options:");
-
             p.WriteOptionDescriptions(Console.Out);
         }
-
-        // not used
-        const int DEFAULT_TEMPO = 125;
-        const int DEFAULT_TICKS = 6;
 
         static int Main(string[] args)
         {
             int retcode = 0;
+            isRedirected = Console.IsOutputRedirected;
 
             try
             {
                 string destType = "xm";
-                //bool convfreq = false;
                 string ptmode = "H";
                 bool ptNtsc = false;
                 string volumeScalingMode = "S";
-                bool downgrade = false;
-                bool replaceZK = false;
-                //int fpl = 0;
-                //int fvl = 0;
                 string outputFile = string.Empty;
                 string outputLog = null;
                 string bassEmail = null;
@@ -54,36 +40,17 @@ namespace Xrns2XModCmd
                 int ticks = 0;
 
                 var p = new OptionSet() {
-                    { "t|type=", "the destination format type (xm|mod).",
-                      v => destType = v },
-                    //{ "convfreq", "convert all sample frequency to 8363 Hz (affects only mod)",
-                    //  v => convfreq = v != null },
-                    { "ptmode=", "ProTracker compatibility (affects only mod) (N(one)|S(oftware)|H(ardware)) (default: Hardware)",
-					  v => ptmode = v },
-                    { "ntsc=", "ProTracker Region (affects only mod) (default: false)",
-                      v => ptNtsc = v == null || Boolean.Parse(v) == true },
-                    { "volscal|volumescaling=", "volume scaling mode (N(one)|S(ample)|C(olumn))",
-                      v => volumeScalingMode = v },
-                    { "tempo=" , "the initial tempo value (affects only xm)", v => tempo = int.Parse(v) },
-                    { "ticks=" , "the initial ticks/row value (affects only xm)", v => ticks = int.Parse(v) },
-                    //{ "fpl=", "Apply Fine pitch not beyond x value (0 - 15)",
-                    //  (int v) => fpl = v  },
-                    //{ "fvl=", "Apply Fine volume not beyond x value (0 - 15)",
-                    //  (int v) => fvl = v  },
-                    { "portresh=", "Portamento treshold value (0-4, default: 2) (affects only mod)",
-                      (int v) => portamentoLossThreshold = v  },
-                    { "out=", "the <output-file>",
-                      v => outputFile = v },
-                    { "log=", "the <output-log>",
-                      v => outputLog = v },
-                    { "bass_email=", "bass registered email",
-                      v => bassEmail = v },
-                    { "bass_code=", "bass registered code",
-                      v => bassCode = v },
-                    //{ "downgrade", "downgrade playback engine to TIMING MODEL SPEED",
-                    //  v => downgrade = v != null },
-                    //{ "replaceZK", "(downgrade mode) Replace ZK with ZL command",
-                    //  v => replaceZK = v != null },
+                    { "t|type=", "the destination format type (xm|mod).", v => destType = v },
+                    { "ptmode=", "ProTracker compatibility (affects only mod) (N(one)|S(oftware)|H(ardware)) (default: Hardware)", v => ptmode = v },
+                    { "ntsc=", "ProTracker Region (affects only mod) (default: false)", v => ptNtsc = v == null || Boolean.Parse(v) == true },
+                    { "volscal|volumescaling=", "volume scaling mode (N(one)|S(ample)|C(olumn))", v => volumeScalingMode = v },
+                    { "tempo=", "the initial tempo value (affects only xm)", v => tempo = int.Parse(v) },
+                    { "ticks=", "the initial ticks/row value (affects only xm)", v => ticks = int.Parse(v) },
+                    { "portresh=", "Portamento threshold value (0-4, default: 2) (affects only mod)", (int v) => portamentoLossThreshold = v },
+                    { "out=", "the <output-file>", v => outputFile = v },
+                    { "log=", "the <output-log>", v => outputLog = v },
+                    { "bass_email=", "bass registered email", v => bassEmail = v },
+                    { "bass_code=", "bass registered code", v => bassCode = v }
                 };
 
                 List<string> extra;
@@ -93,327 +60,117 @@ namespace Xrns2XModCmd
                 }
                 catch (OptionException e)
                 {
-                    Console.WriteLine(e.Message);
+                    Console.WriteLine(e.ToString());
                     return -1;
                 }
 
-                if (args.Length < 1)
+                if (args.Length < 1 || extra.Count != 1)
                 {
                     PrintUsage(p);
+                    return -1;
+                }
+
+                string inputFile = extra[0];
+                if (!File.Exists(inputFile) || !Path.GetExtension(inputFile).Equals(".xrns", StringComparison.InvariantCultureIgnoreCase))
+                {
+                    throw new ApplicationException("A valid xrns input file must be specified");
+                }
+
+                if (string.IsNullOrEmpty(outputFile))
+                    outputFile = inputFile.Substring(0, inputFile.Length - 5);
+
+                destType = destType.ToLowerInvariant();
+                if (destType != "mod" && destType != "xm")
+                    throw new ApplicationException("-type must be xm or mod");
+
+                StreamWriter logWriter = null;
+                if (!string.IsNullOrEmpty(outputLog))
+                {
+                    string dir = Path.GetDirectoryName(outputLog);
+                    if (!string.IsNullOrEmpty(dir) && !Directory.Exists(dir))
+                        Directory.CreateDirectory(dir);
+
+                    logWriter = new StreamWriter(outputLog, false, System.Text.Encoding.UTF8) { AutoFlush = true };
+                    Console.SetOut(logWriter);
+                    isRedirected = true;
+                }
+
+                BassWrapper.InitResources(IntPtr.Zero, bassEmail, bassCode);
+
+                Console.WriteLine("[INFO] Reading XRNS data from: {0}", inputFile);
+
+                SongDataFactory songDataFactory = new SongDataFactory();
+                songDataFactory.ReportProgress += ReportProgress;
+
+                RenoiseSong renoiseSong = songDataFactory.ExtractRenoiseSong(inputFile);
+                SongData songData = songDataFactory.ExtractSongData(renoiseSong, inputFile);
+
+                // 导出初始解析的 JSON 快照
+                string baseDir = !string.IsNullOrEmpty(outputLog) ? Path.GetDirectoryName(Path.GetFullPath(outputLog)) : Path.GetDirectoryName(Path.GetFullPath(outputFile));
+                string filePrefix = Path.GetFileNameWithoutExtension(inputFile);
+                string inputJsonPath = Path.Combine(baseDir, filePrefix + ".input_songdata.json");
+                string convertedJsonPath = Path.Combine(baseDir, filePrefix + ".converted_songdata.json");
+
+                Console.WriteLine("[INFO] Exporting raw extracted SongData to JSON: {0}", inputJsonPath);
+                File.WriteAllText(inputJsonPath, JsonConvert.SerializeObject(songData, Formatting.Indented));
+
+                Console.WriteLine("[INFO] Starting format conversion: {0}", destType.ToUpperInvariant());
+                DateTime dtStart = DateTime.Now;
+
+                IConverter converter;
+                if (destType.Equals("xm"))
+                {
+                    XmSettings settings = new XmSettings();
+                    settings.VolumeScalingMode = GetVolumeScalingMode(volumeScalingMode);
+                    settings.Tempo = tempo == 0 ? songData.InitialBPM : tempo;
+                    settings.TicksRow = ticks == 0 ? songData.TicksPerLine : ticks;
+
+                    converter = new XMConverter(inputFile) { Settings = settings };
                 }
                 else
                 {
-                    string inputFile;
+                    ModSettings settings = new ModSettings();
+                    settings.ForceProTrackerCompatibility = GetProtrackerCompatibilityMode(ptmode);
+                    settings.NtscMode = ptNtsc;
+                    settings.VolumeScalingMode = GetVolumeScalingMode(volumeScalingMode);
+                    settings.PortamentoLossThreshold = portamentoLossThreshold;
 
-                    if (extra.Count == 1)
-                    {
-                        inputFile = extra[0];
+                    converter = new ModConverter(inputFile) { Settings = settings };
+                }
 
-                        if (!File.Exists(inputFile) || !Path.GetExtension(inputFile).Equals(".xrns", StringComparison.InvariantCultureIgnoreCase))
-                        {
-                            throw new ApplicationException("A valid xrns input file must be specified");
-                        }
-                    }
-                    else
-                        throw new ApplicationException("wrong argument number");
+                converter.EventProgress += ReportProgress;
+                byte[] output = converter.Convert(songData);
 
-                    // output file
-                    if (string.IsNullOrEmpty(outputFile))
-                        outputFile = inputFile.Remove(inputFile.Length - 5); // default output file, same as input without .xrns extension
+                // 导出转换器内部状态（目标格式等价结构快照）
+                if (converter.ConvertedSongData.Patterns != null)
+                {
+                    Console.WriteLine("[INFO] Exporting converted SongData snapshot to JSON: {0}", convertedJsonPath);
+                    File.WriteAllText(convertedJsonPath, JsonConvert.SerializeObject(converter.ConvertedSongData, Formatting.Indented));
+                }
 
-                    // destination format
-                    destType = destType.ToLowerInvariant();
+                if (!outputFile.EndsWith("." + destType, StringComparison.InvariantCultureIgnoreCase))
+                {
+                    outputFile += "." + destType;
+                }
 
-                    if ((destType.Equals("mod") || destType.Equals("xm")) == false)
-                        throw new ApplicationException("-type must be xm or mod");
+                Utility.SaveByteArrayToFile(outputFile, output);
 
-                    #region oldcode 2
-                    // fine pitch value
-                    //if ((fpl < 0 || fpl > 0x10) == false)
-                    //    Settings.Default.ExtraFinePitchValue = fpl;
-                    //else
-                    //    throw new ApplicationException("fpl should be a number between 0 and 15");
+                TimeSpan ts = DateTime.Now.Subtract(dtStart);
+                Console.WriteLine("[INFO] Conversion completed successfully.");
+                Console.WriteLine("[INFO] Time elapsed: {0:F2} seconds", ts.TotalSeconds);
+                Console.WriteLine("[INFO] Output size: {0} bytes", new FileInfo(outputFile).Length);
 
-                    // fine volume value
-                    //if ((fvl < 0 || fvl > 0x10) == false)
-                    //    Settings.Default.ExtraFineVolumeValue = fvl;
-                    //else
-                    //    throw new ApplicationException("fvl should be a number between 0 and 15");
-
-                    // frequency conversion
-                    //if (convfreq)
-                    //    Settings.Default.MantainOriginalSampleFreq = false;
-
-                    // pro tracker compatibility
-                    //if (ptmode)
-                    //    Settings.Default.PTCompatibiliy = true;
-
-                    // volume adjust
-                    //if (adjvol)
-                    //    Settings.Default.VolumeResampling = true;
-
-                    // bass email
-                    //if (string.IsNullOrEmpty(bassEmail) == false)
-                    //    Settings.Default.BassEmail = bassEmail;
-
-                    // bass code
-                    //if (string.IsNullOrEmpty(bassCode) == false)
-                    //    Settings.Default.BassCode = bassCode;
-                    #endregion
-
-                    // log file
-                    if (string.IsNullOrEmpty(outputLog) == false)
-                    {
-                        bool isValidLogPath = true;
-
-                        if ((string.IsNullOrEmpty(Path.GetDirectoryName(outputLog)) == false) && Directory.Exists(outputLog) == false)
-                            isValidLogPath = false;
-
-
-                        //if (string.IsNullOrEmpty(Path.GetFileName(outputLog)) == false)
-                        //    isValidLogPath = false;
-
-
-                        if (isValidLogPath)
-                        {
-                            StreamWriter sw = new StreamWriter(outputLog);
-                            sw.AutoFlush = true;
-                            Console.SetOut(sw);
-                        }
-                        else
-                            throw new ApplicationException("invalid log path");
-                    }
-
-                    #region old code
-                    //for (int i = 1; i < args.Length; i++)
-                    //{
-                    //    switch (args[i])
-                    //    {                            
-                    //        case "-out":
-                    //            i++;
-                    //            if (args.Length >= i + 1)
-                    //            {
-                    //                outputFile = args[i];
-                    //            }
-                    //            else
-                    //            {
-                    //                throw new ApplicationException("-out requires a valid filename");
-                    //            }
-                    //            break;
-                    //        case "-type":
-                    //            i++;
-                    //            if (args.Length >= i + 1)
-                    //            {
-                    //                if (args[i].ToLowerInvariant().Equals("xm"))
-                    //                {
-                    //                    destType = "xm";
-                    //                }
-                    //                else if (args[i].ToLowerInvariant().Equals("mod"))
-                    //                {
-                    //                    destType = "mod";
-                    //                }
-                    //                else
-                    //                {
-                    //                    throw new ApplicationException("invalid argument: " + args[i - 1] + "; type must be xm or mod");
-                    //                }
-                    //            }
-                    //            else
-                    //            {
-                    //                throw new ApplicationException("-type must be xm or mod");
-                    //            }
-                    //            break;
-                    //        case "-convfreq":
-                    //            Settings.Default.MantainOriginalSampleFreq = false;
-                    //            break;
-                    //        case "-ptmode":
-                    //            Settings.Default.PTCompatibiliy = true;
-                    //            break;
-                    //        case "-modvol":
-                    //            Settings.Default.VolumeResampling = true;
-                    //            break;
-                    //        case "-fpl":
-                    //            i++;
-                    //            if (args.Length >= i + 1)
-                    //            {
-                    //                int argument = int.Parse(args[i]);
-                    //                if (argument < 0x10)
-                    //                {
-                    //                    Settings.Default.ExtraFinePitchValue = argument;
-                    //                }
-                    //            }
-                    //            else
-                    //            {
-                    //                throw new ApplicationException("invalid argument: " + args[i - 1] + "; fpl should be a number between 0 and 15");
-                    //            }
-                    //            break;
-                    //        case "-fvl":
-                    //            i++;
-                    //            if (args.Length >= i + 1)
-                    //            {
-                    //                int argument = int.Parse(args[i]);
-                    //                if (argument < 0x10)
-                    //                {
-                    //                    Settings.Default.ExtraFineVolumeValue = argument;
-                    //                }
-                    //            }
-                    //            else
-                    //            {
-                    //                throw new ApplicationException("invalid argument: " + args[i - 1] + "; fvl should be a number between 0 and 15");
-                    //            }
-                    //            break;
-                    //        default:
-                    //            throw new ApplicationException("Error: some arguments might be not correct");
-                    //    }
-                    //}
-                    #endregion
-
-                    if (downgrade)
-                    {
-                        XrnsManager manager = new XrnsManager(inputFile);
-
-                        Console.WriteLine("Loading file...");
-
-                        //manager.Load(inputFile);
-
-                        Console.Write("Starting downgrade ");
-
-                        if (replaceZK)
-                            Console.Write("and replacing ZK commands ");
-
-                        Console.WriteLine("...");
-
-                        try
-                        {
-                            manager.DowngradeSong(replaceZK);
-
-                            Console.WriteLine("Downgrade completed");
-                        }
-                        catch (XrnsException e)
-                        {
-                            Console.WriteLine(e.Message);
-                            retcode = -1;
-                        }
-
-                        return retcode;
-
-                        //manager.Close();
-                    }
-
-                    BassWrapper.InitResources(IntPtr.Zero, bassEmail, bassCode);
-
-                    //MainFactory.InitResources(IntPtr.Zero, bassEmail, bassCode);
-
-                    /*
-                    ** Slamy: Moving the cursor like this causes problems on Mono.
-                    ** It says 'fixing "Value must be positive and below the buffer height."'
-                    ** But it doesn't seems to be necessary anyway? I'll comment it out.
-                    */
-                    //Console.CursorTop++;
-
-                    Console.WriteLine("Reading xrns data...");
-
-                    //MainFactory.LoadXrns(inputFile);
-
-                    SongDataFactory songDataFactory = new SongDataFactory();
-
-                    songDataFactory.ReportProgress += ReportProgress;
-
-                    RenoiseSong renoiseSong = songDataFactory.ExtractRenoiseSong(inputFile);
-
-                    SongData songData = songDataFactory.ExtractSongData(renoiseSong, inputFile);
-
-                    byte[] output;
-
-                    IConverter converter = null;
-
-                    Console.Write(Environment.NewLine);
-
-                    Console.WriteLine("File is ok, now it's time to convert.");
-                    Console.WriteLine("{0} conversion has started... please wait ", destType);
-
-                    DateTime dtStart = DateTime.Now;
-
-                    //MainFactory.ReportProgress += new ReportProgressHandler(converter_ReportProgress);
-
-                    if (destType.Equals("xm"))
-                    {
-                        XmSettings settings = new XmSettings();
-
-                        if (tempo == 0)
-                            tempo = songData.InitialBPM;
-                        if (ticks == 0)
-                            ticks = songData.TicksPerLine;
-
-                        settings.VolumeScalingMode = GetVolumeScalingMode(volumeScalingMode);                        
-                        settings.Tempo = tempo;
-                        settings.TicksRow = ticks;
-
-                        converter = new XMConverter(inputFile);
-                        converter.EventProgress += ReportProgress;
-
-                        ((XMConverter)converter).Settings = settings;
-                    }
-                    else
-                    {
-                        ModSettings settings = new ModSettings();
-
-                        //settings.MantainOriginalSampleFreq = !convfreq;
-						settings.ForceProTrackerCompatibility = GetProtrackerCompatibilityMode(ptmode);
-                        settings.NtscMode = ptNtsc;
-                        settings.VolumeScalingMode = GetVolumeScalingMode(volumeScalingMode);
-                        settings.PortamentoLossThreshold = portamentoLossThreshold;
-
-						settings.printSettings();
-
-                        if (portamentoLossThreshold < 0 || portamentoLossThreshold > 4)
-                            throw new ApplicationException("invalid portamento loss threshold value (valid range: 0-4)");
-                        if (settings.VolumeScalingMode == VOLUME_SCALING_MODE.COLUMN)
-                            throw new ApplicationException("invalid volume scaling mode for MOD");
-
-                        //settings.VolumeScaling = adjvol;
-
-                        converter = new ModConverter(inputFile);
-                        converter.EventProgress += ReportProgress;
-
-                        ((ModConverter)converter).Settings = settings;
-                    }
-
-                    output = converter.Convert(songData);
-
-                    //outputFile = Path.Combine(Path.GetDirectoryName(outputFile), Path.GetFileNameWithoutExtension(outputFile));
-
-                    outputFile = System.Text.RegularExpressions.Regex.Match(outputFile, @"(?:(?!\.(mod|xm)$).)*").Value;
-
-                    string outputFileExt = System.Text.RegularExpressions.Regex.Match(outputFile, @"\.(mod | xm)$").Value;
-
-                    // add extension to output file in case user has not already specified it
-                    if (!outputFileExt.Equals("." + destType, StringComparison.CurrentCultureIgnoreCase))
-                    {
-                        outputFile += '.' + destType;
-                    }
-
-                    Utility.SaveByteArrayToFile(outputFile, output);
-
-                    TimeSpan ts = DateTime.Now.Subtract(dtStart);
-
-                    Console.WriteLine("\nDone");
-                    Console.WriteLine("Time elapsed: {0}", ts.TotalSeconds);
-                    Console.WriteLine("Output file size: {0} bytes", new FileInfo(outputFile).Length);
+                if (logWriter != null)
+                {
+                    logWriter.Flush();
+                    logWriter.Close();
                 }
             }
-            catch (ApplicationException e)
+            catch (Exception ex)
             {
-                Console.WriteLine(e.Message);
+                Console.WriteLine("[FATAL EXCEPTION]");
+                Console.WriteLine(ex.ToString());
                 retcode = -1;
-            }
-            catch (Exception e)
-            {
-                Console.WriteLine(e.Message);
-                retcode = -1;
-            }
-            finally
-            {
-                //MainFactory.FreeResources();
             }
 
             return retcode;
@@ -421,75 +178,45 @@ namespace Xrns2XModCmd
 
         static VOLUME_SCALING_MODE GetVolumeScalingMode(string input)
         {
-            VOLUME_SCALING_MODE mode = VOLUME_SCALING_MODE.SAMPLE;
-
-            input = input.ToUpper();
-
-            if (VOLUME_SCALING_AVAILABLE_MODE.Contains(input))
+            if (string.IsNullOrEmpty(input)) return VOLUME_SCALING_MODE.SAMPLE;
+            switch (char.ToUpper(input[0]))
             {
-
-                switch (input.ToCharArray()[0])
-                {
-                    case 'N':
-                        mode = VOLUME_SCALING_MODE.NONE;
-                        break;
-                    case 'S':
-                        mode = VOLUME_SCALING_MODE.SAMPLE;
-                        break;
-                    case 'C':
-                        mode = VOLUME_SCALING_MODE.COLUMN;
-                        break;
-                }
+                case 'N': return VOLUME_SCALING_MODE.NONE;
+                case 'S': return VOLUME_SCALING_MODE.SAMPLE;
+                case 'C': return VOLUME_SCALING_MODE.COLUMN;
+                default: throw new ApplicationException("Invalid volume scaling mode: " + input);
             }
-            else
-                throw new ApplicationException("Invalid volume scaling specified");
-
-            return mode;
         }
 
-		static PROTRACKER_COMPATIBILITY_MODE GetProtrackerCompatibilityMode(string input)
-		{
-			PROTRACKER_COMPATIBILITY_MODE mode = PROTRACKER_COMPATIBILITY_MODE.A3MAX;
-
-			input = input.ToUpper();
-
-			if (FORCE_PROTRACKER_COMPATIBILITY_AVAILABLE_MODE.Contains(input))
-			{
-
-				switch (input.ToCharArray()[0])
-				{
-				case 'N':
-					mode = PROTRACKER_COMPATIBILITY_MODE.NONE;
-					break;
-				case 'S':
-					mode = PROTRACKER_COMPATIBILITY_MODE.B3MAX;
-					break;
-				case 'H':
-					mode = PROTRACKER_COMPATIBILITY_MODE.A3MAX;
-					break;
-				}
-			}
-			else
-				throw new ApplicationException("Invalid ProTracker Compatibiltiy mode specified");
-
-			return mode;
-		}
-
+        static PROTRACKER_COMPATIBILITY_MODE GetProtrackerCompatibilityMode(string input)
+        {
+            if (string.IsNullOrEmpty(input)) return PROTRACKER_COMPATIBILITY_MODE.A3MAX;
+            switch (char.ToUpper(input[0]))
+            {
+                case 'N': return PROTRACKER_COMPATIBILITY_MODE.NONE;
+                case 'S': return PROTRACKER_COMPATIBILITY_MODE.B3MAX;
+                case 'H': return PROTRACKER_COMPATIBILITY_MODE.A3MAX;
+                default: throw new ApplicationException("Invalid ProTracker Compatibility mode: " + input);
+            }
+        }
 
         static void ReportProgress(object sender, EventReportProgressArgs e)
         {
-            Console.CursorLeft = 0;
-
-            Console.CursorLeft = cursorLeftPosition;
-
-            Console.WriteLine(" ");
-
-            Console.CursorLeft = 0;
-
-            Console.Write(e.message);
-
+            if (isRedirected || e.type == MsgType.ERROR || e.type == MsgType.WARNING)
+            {
+                Console.WriteLine(e.ToString());
+            }
+            else
+            {
+                try
+                {
+                    Console.Write("\r" + e.message.PadRight(Console.WindowWidth - 1));
+                }
+                catch
+                {
+                    Console.WriteLine(e.ToString());
+                }
+            }
         }
-
     }
-
 }
