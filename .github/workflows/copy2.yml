@@ -74,12 +74,12 @@ jobs:
           Copy-Item -Force bass.dll Xrns2XModCmd\bin\Release\bass.dll  
           Copy-Item -Force bassmix.dll Xrns2XModCmd\bin\Release\bassmix.dll  
           Copy-Item -Force bassflac.dll Xrns2XModCmd\bin\Release\bassflac.dll  
-          if (Test-Path "Xrns2XModUI\bin\Release") {
+          if (Test-Path Xrns2XModUI\bin\Release\) {
             Copy-Item -Force bass.dll Xrns2XModUI\bin\Release\bass.dll  
             Copy-Item -Force bassmix.dll Xrns2XModUI\bin\Release\bassmix.dll  
             Copy-Item -Force bassflac.dll Xrns2XModUI\bin\Release\bassflac.dll  
           }
-  
+
       - name: Upload audit report  
         if: always()  
         uses: actions/upload-artifact@v4  
