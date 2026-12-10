@@ -10,5 +10,12 @@ namespace Xrns2XMod
         event ProgressHandler EventProgress;
 
         byte[] Convert(SongData song);
+
+        /// <summary>
+        /// Returns a JSON snapshot of the converter internal state
+        /// (sample info arrays, per-channel playback state, etc.).
+        /// Must not throw: implementations must catch their own errors.
+        /// </summary>
+        string DumpInternalStateJson();
     }
 }
