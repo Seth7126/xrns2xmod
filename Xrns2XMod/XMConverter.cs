@@ -7,7 +7,7 @@ This file is part of Xrns2XMod.
     (at your option) any later version.
 
     Xrns2XMod is distributed in the hope that it will be useful,
-    but WITHANY WARRANTY; witheven the implied warranty of
+    but WITHOUT ANY WARRANTY; without even the implied warranty of
     MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
     GNU General Public License for more details.
 
@@ -31,10 +31,10 @@ namespace Xrns2XMod
 
         public XmSettings Settings { get; set; }
 
-        // An event that clients can use to be notified when status change
+        // An event that clients can be notified through when status changes
         public event ProgressHandler EventProgress;
 
-        // Invoke the ReportProgress event; 
+        // Invoke the ReportProgress event;
         protected virtual void OnReportProgress(EventReportProgressArgs e)
         {
             if (EventProgress != null)
@@ -58,7 +58,7 @@ namespace Xrns2XMod
          * XM HEADER (Song properties)
          * PATTERNS (HEADER, DATA)
          * INSTRUMENTS (HEADER, SAMPLE HEADER, SAMPLE DATA)
-         * 
+         *
         */
         public byte[] Convert(SongData songData)
         {
@@ -83,6 +83,21 @@ namespace Xrns2XMod
             return songDataStream.ToArray();
         }
 
+        public string DumpInternalStateJson()
+        {
+            if (xmUtils == null)
+                return "{ \"note\": \"converter state not initialized\" }";
+
+            try
+            {
+                return StateDump.ToJson(xmUtils.GetInternalState());
+            }
+            catch (Exception e)
+            {
+                return StateDump.ToJson(new { dumpError = ConversionDiagnostics.FormatWarning("xm converter state dump", e) });
+            }
+        }
+
 
         public byte[] GetXMHeaderData(SongData songData, int ticksPerRow)
         {
@@ -95,9 +110,6 @@ namespace Xrns2XMod
 
             byte[] headerStream = new byte[xmHeaderSize];
 
-            //string progName = System.Reflection.Assembly.GetExecutingAssembly().GetName().Name;
-            // string version = System.Reflection.Assembly.GetExecutingAssembly().GetName().Version.ToString();
-
             const string progName = "Xrns2XMod";
 
             const string idText = "Extended Module: ";
@@ -105,8 +117,6 @@ namespace Xrns2XMod
 
             trackerName = trackerName.Length > 20 ? trackerName.Substring(0, 20) : trackerName;
 
-            // value stored on "Header size" part of XM Header, starts at offset 60; its value is given starting from the 
-            // starting offset of 60 till the pattern sequence, which is a fixed value of 256
             const int headerSize = 80 - 60 + 256;
 
             const byte flags = 1;
@@ -119,7 +129,7 @@ namespace Xrns2XMod
 
             offset = 0;
 
-            // idText            
+            // idText
             Array.Copy(Utility.GetBytesFromString(idText, 17), 0, headerStream, offset, 17);
 
             offset = 17;
@@ -177,8 +187,6 @@ namespace Xrns2XMod
 
             offset = 78;
 
-            //Util.PutInt2InByteArray(xmUtils.GetInitialTempo(settings.Tempo, songData.LinesPerBeat), headerStream, offset);
-
             Utility.PutInt2InByteArray(Settings.Tempo, headerStream, offset);
 
             offset = 80;
@@ -192,11 +200,30 @@ namespace Xrns2XMod
         {
             MemoryStream outputStream = new MemoryStream();
 
-            //XrnsReaderUtil xrnsReader = new XrnsReaderUtil(srcFileName);
-
             for (int ci = 0; ci < instrumentsData.Length; ci++)
             {
-                byte[] instrumentHeader = this.GetInstrumentHeaderData(instrumentsData[ci]);
+                byte[] instrumentHeader;
+
+                // per-instrument fault tolerance on the header
+                try
+                {
+                    instrumentHeader = this.GetInstrumentHeaderData(instrumentsData[ci]);
+                }
+                catch (Exception e)
+                {
+                    OnReportProgress(new EventReportProgressArgs(
+                        ConversionDiagnostics.FormatError(String.Format("instrument {0} ('{1}') header conversion", ci, instrumentsData[ci].Name), e), MsgType.ERROR));
+
+                    // fall back to a minimal, valid XM instrument header (29 bytes, 0 samples)
+                    instrumentHeader = new byte[29];
+                    Utility.PutInt4InByteArray(29, instrumentHeader, 0);
+                    Array.Copy(Utility.GetBytesFromString(instrumentsData[ci].Name, 22), 0, instrumentHeader, 4, 22);
+                    instrumentHeader[26] = 0;
+                    Utility.PutInt2InByteArray(0, instrumentHeader, 27);
+
+                    outputStream.Write(instrumentHeader, 0, instrumentHeader.Length);
+                    continue;
+                }
 
                 outputStream.Write(instrumentHeader, 0, instrumentHeader.Length);
 
@@ -206,7 +233,7 @@ namespace Xrns2XMod
                 {
                     OnReportProgress(new EventReportProgressArgs(String.Format("Processing instrument {0}/{1}, sample {2}/{3} ", (ci + 1), instrumentsData.Length, (si + 1), instrumentsData[ci].Samples.Length)));
 
-                    byte[] sampleHeaderBuffer = new byte[0];
+                    byte[] sampleHeaderBuffer;
 
                     byte bps = 8;
 
@@ -220,17 +247,17 @@ namespace Xrns2XMod
 
                     int fineTune = 0;
 
+                    // per-sample fault tolerance: on failure the sample is written empty,
+                    // but the conversion continues with the remaining samples
                     try
                     {
-                        //Stream originalSample = xrnsManager.GetSampleStream(ci, si);
-
                         SampleStreamInfo sampleStreamInfo = xrnsManager.GetSampleStreamInfo(ci, si);
 
                         // means sample is probably empty
                         if (sampleStreamInfo.Format != FORMAT.NONE)
                         {
                             int handle = BassWrapper.GetBassStream(sampleStreamInfo);
-                            
+
                             BASS_CHANNELINFO bassChannelInfo = BassWrapper.GetBassChannelInfo(handle);
 
                             int origres = bassChannelInfo.origres;
@@ -239,10 +266,10 @@ namespace Xrns2XMod
                             {
                                 OnReportProgress(new EventReportProgressArgs("Sample bps detection failed, assuming 16 bits by default", MsgType.WARNING));
                                 origres = 16;
-                            }                                
+                            }
 
                             long originalSampleLength = Bass.BASS_ChannelGetLength(handle);
-                            
+
                             int mixer = BassWrapper.PlugChannelToMixer(handle, bassChannelInfo.freq, bassChannelInfo.chans, origres);
 
                             if (Settings.VolumeScalingMode == VOLUME_SCALING_MODE.SAMPLE && instrumentsData[ci].Samples[si].Volume != 1.0f)
@@ -272,17 +299,28 @@ namespace Xrns2XMod
                             baseNote = xmUtils.GetSampleBaseNote(ci, si);
 
                             fineTune = xmUtils.GetSampleFineTune(ci, si);
-                            
                         }
                     }
                     catch (Exception e)
                     {
-                        OnReportProgress(new EventReportProgressArgs(e.Message, MsgType.ERROR));
+                        OnReportProgress(new EventReportProgressArgs(
+                            ConversionDiagnostics.FormatError(String.Format("instrument {0}, sample {1} conversion", ci, si), e), MsgType.ERROR));
 
-                        throw e;
+                        // sampleLength stays 0: an empty sample is written, conversion continues
                     }
 
-                    sampleHeaderBuffer = GetSampleHeaderData(instrumentsData[ci].Samples[si], baseNote, fineTune,  sampleLength, bps, chans, sampleRate);
+                    try
+                    {
+                        sampleHeaderBuffer = GetSampleHeaderData(instrumentsData[ci].Samples[si], baseNote, fineTune, sampleLength, bps, chans, sampleRate);
+                    }
+                    catch (Exception e)
+                    {
+                        OnReportProgress(new EventReportProgressArgs(
+                            ConversionDiagnostics.FormatError(String.Format("instrument {0}, sample {1} header conversion", ci, si), e), MsgType.ERROR));
+
+                        // keep the XM layout valid: fixed-size 0x28 sample header of zeros
+                        sampleHeaderBuffer = new byte[0x28];
+                    }
 
                     outputStream.Write(sampleHeaderBuffer, 0, sampleHeaderBuffer.Length);
                 }
@@ -301,14 +339,12 @@ namespace Xrns2XMod
 
             }
 
-            //xrnsReader.FreeResources();
-
             return outputStream.ToArray();
         }
 
 
 
-        private byte[] GetSampleHeaderData(SampleData sampleData, int baseNote, int fineTune,  int sampleLen, byte bitsPerSample, int chans, int sampleRate)
+        private byte[] GetSampleHeaderData(SampleData sampleData, int baseNote, int fineTune, int sampleLen, byte bitsPerSample, int chans, int sampleRate)
         {
             MemoryStream stream = new MemoryStream();
 
@@ -318,11 +354,6 @@ namespace Xrns2XMod
             const int maxNameLen = 22;
 
             bool isStereo = chans > 1;
-
-            //int fineTune = 0;
-            //int relNoteNumber = 0;
-
-            //ModCommons.GetRelNoteAndFTuneProperties(sampleData.RelNoteNumber, sampleData.FineTune, sampleRate, out relNoteNumber, out fineTune);
 
             int offset;
 
@@ -369,8 +400,6 @@ namespace Xrns2XMod
             writer.Seek(offset, SeekOrigin.Begin);
 
             writer.Write((sbyte)baseNote);
-
-            //writer.Write((sbyte)XMUtil.GetRelNoteNumber(sampleData.RelNoteNumber, sampleRate, relNoteNumber, fineTune));
 
             offset = 17;
             writer.Seek(offset, SeekOrigin.Begin);
@@ -490,7 +519,6 @@ namespace Xrns2XMod
             Utility.PutInt2InByteArray(instrumentData.VolumeFadeOut, instrumentHeaderStream, offset);
 
             return instrumentHeaderStream;
-
         }
 
 
@@ -503,9 +531,30 @@ namespace Xrns2XMod
             {
                 OnReportProgress(new EventReportProgressArgs(String.Format("Processing pattern {0}/{1}", (i + 1), patternsData.Length)));
 
-                byte[] patternDataStream = GetPatternData(patternsData[i], instruments, numChannels, numMasterTrackColumns);
+                byte[] patternDataStream = null;
 
-                byte[] patternHeaderStream = GetPatternHeaderData(patternDataStream.Length, patternsData[i].NumRows);
+                // per-pattern fault tolerance
+                try
+                {
+                    patternDataStream = GetPatternData(patternsData[i], instruments, numChannels, numMasterTrackColumns);
+                }
+                catch (Exception e)
+                {
+                    OnReportProgress(new EventReportProgressArgs(
+                        ConversionDiagnostics.FormatError(String.Format("pattern {0} conversion", i), e), MsgType.ERROR));
+                }
+
+                int numRows = patternsData[i].NumRows;
+
+                if (patternDataStream == null)
+                {
+                    // fall back to a valid, empty pattern so the XM layout stays consistent
+                    patternDataStream = new byte[numRows * numChannels];
+                    for (int k = 0; k < patternDataStream.Length; k++)
+                        patternDataStream[k] = 128; // empty cell marker
+                }
+
+                byte[] patternHeaderStream = GetPatternHeaderData(patternDataStream.Length, numRows);
 
                 totalPatternDataStream.Write(patternHeaderStream, 0, patternHeaderStream.Length);
 
@@ -558,8 +607,8 @@ namespace Xrns2XMod
 
             // A Carl Corcoran idea, useful to know which is the last sample played by an x channel
             System.Collections.Generic.Dictionary<int, SampleData?> playingSamplesMap = new System.Collections.Generic.Dictionary<int, SampleData?>();
-            
-            byte[] masterTrackCommand = new byte[2];            
+
+            byte[] masterTrackCommand = new byte[2];
             bool isMasterTrackCommandUsed = false;
 
             // force number of mastertrack columns to parse at x value, therefore any column beyond the x value will be ignored
@@ -568,8 +617,6 @@ namespace Xrns2XMod
 
             int numMasterTrackColumnsToParse = maxMasterTrackColumnToParse;
 
-            // numMasterTrackColumns -- count of MT columns in module
-            // numMasterTrackColumnsToParse -- count of MT columns to parse
             if (numMasterTrackColumnsToParse > numMasterTrackColumns)
                 numMasterTrackColumnsToParse = numMasterTrackColumns;
 
@@ -581,10 +628,19 @@ namespace Xrns2XMod
 
             for (int i = 0; i < patternData.TracksLineData.Length; i++)
             {
-                xmUtils.ComputeTickPerRowForCurrentLine(patternData.TracksLineData, i, numChannels);
-
                 int currentRow = i / numChannels;
                 int currentChannel = i % numChannels + 1;
+
+                // tick computation may throw on malformed effect values: per-row fault tolerance
+                try
+                {
+                    xmUtils.ComputeTickPerRowForCurrentLine(patternData.TracksLineData, i, numChannels);
+                }
+                catch (Exception e)
+                {
+                    OnReportProgress(new EventReportProgressArgs(
+                        ConversionDiagnostics.FormatError(String.Format("pattern row {0}, channel {1} tick computation", currentRow, currentChannel), e), MsgType.ERROR));
+                }
 
                 if (currentChannel == 1)
                 {
@@ -593,327 +649,355 @@ namespace Xrns2XMod
                         string errorMessage = string.Format("row {0}, channel {1}: {2}", currentRow, currentChannel, "Some MasterTrack command were not used due to missing free command effects slots");
                         OnReportProgress(new EventReportProgressArgs(errorMessage, MsgType.ERROR));
                     }
-                    //currentMasterTrackColumnToParse = 0;                    
                     isMasterTrackCommandUsed = false;
                     currentMasterTrackIndex = currentRow * numMasterTrackColumns;
                     masterTrackIndexLimitForCurrentRow = currentMasterTrackIndex + numMasterTrackColumnsToParse;
                 }
 
-                while (currentMasterTrackIndex < masterTrackIndexLimitForCurrentRow && !isMasterTrackCommandUsed)
+                while (currentMasterTrackIndex < masterTrackIndexLimitForCurrentRow && !isMasterTrackCommandUsed
+                       && currentMasterTrackIndex >= 0 && currentMasterTrackIndex < patternData.MasterTrackLineData.Length)
                 {
                     MasterTrackLineData masterTrackLineData = patternData.MasterTrackLineData[currentMasterTrackIndex];
 
                     if (masterTrackLineData.IsSet)
                     {
-                        masterTrackCommand = xmUtils.GetCommandsFromMasterTrack(masterTrackLineData.EffectNumber, masterTrackLineData.EffectValue, parseOnlyGlobalVolumeFromMT);
-                        
-                        if (masterTrackCommand[0] + masterTrackCommand[1] > 0)
+                        try
                         {
-                            isMasterTrackCommandUsed = true;                            
-                            //break;
+                            masterTrackCommand = xmUtils.GetCommandsFromMasterTrack(masterTrackLineData.EffectNumber, masterTrackLineData.EffectValue, parseOnlyGlobalVolumeFromMT);
+
+                            if (masterTrackCommand[0] + masterTrackCommand[1] > 0)
+                            {
+                                isMasterTrackCommandUsed = true;
+                            }
+                        }
+                        catch (Exception e)
+                        {
+                            OnReportProgress(new EventReportProgressArgs(
+                                ConversionDiagnostics.FormatError(String.Format("pattern row {0}, master track column {1} conversion", currentRow, currentMasterTrackIndex), e), MsgType.ERROR));
                         }
                     }
 
-                    //currentMasterTrackColumnToParse++;
                     currentMasterTrackIndex++;
                 }
 
                 TrackLineData trackLineData = patternData.TracksLineData[i];
 
-                if (trackLineData.IsSet || isMasterTrackCommandUsed)
+                // per-cell fault tolerance: any unexpected exception on this (row, channel)
+                // is logged with its full stack and the cell is written as empty
+                try
                 {
-                    byte compressionValue = emptyBit;
-                    byte xmNote = 0;
-                    byte xmInstrument = 0;
-                    byte xmVolume = 0;
-                    byte xmEffectNumber = 0;
-                    byte xmEffectValue = 0;
-
-                    bool isEffectCommandUsed = false;
-                    bool isVolumeCommandUsed = false;
-                    bool isPanningCommandUsed = false;
-
-                    if (trackLineData.Note != null)
+                    if (trackLineData.IsSet || isMasterTrackCommandUsed)
                     {
-                        try
-                        {
-                            xmNote = XMUtils.GetXMNote(trackLineData.Note);
-                            compressionValue = (byte)(compressionValue + noteBit);
-                        }
-                        catch (ConversionException e)
-                        {                                                        
-                            string errorMessage = string.Format("row {0}, channel {1}: {2}", currentRow, currentChannel, e.Message);
-                            OnReportProgress(new EventReportProgressArgs(errorMessage, MsgType.ERROR));
-                        }
-                    }
-                    if (trackLineData.Instrument != null)
-                    {
-                        compressionValue = (byte)(compressionValue + instrumentBit);
-                        xmInstrument = (byte)(Int16.Parse(trackLineData.Instrument, System.Globalization.NumberStyles.HexNumber) + 1);
-                        if (xmNote != 0)
-                        {
-                            int xmSample = xmUtils.GetPlayedSampleFromKeymap(xmNote, xmInstrument);                                                        
-                            // figure out which sample will play for this.
-                            if (instruments[xmInstrument - 1].Samples.Length > xmSample )
-                            {
-                                playingSamplesMap[currentChannel] = instruments[xmInstrument - 1].Samples[xmSample];
-                            }
-                            
-                        }                        
-                    }
-                    
-                    // the currently playing sample in the channel
-                    SampleData? currentlyPlayingSample = null;
-                    if (playingSamplesMap.ContainsKey(currentChannel))
-                        currentlyPlayingSample = playingSamplesMap[currentChannel];
+                        byte compressionValue = emptyBit;
+                        byte xmNote = 0;
+                        byte xmInstrument = 0;
+                        byte xmVolume = 0;
+                        byte xmEffectNumber = 0;
+                        byte xmEffectValue = 0;
 
-                    int sampleDefaultVolume = currentlyPlayingSample != null ? 
-                        currentlyPlayingSample.Value.DefaultVolume : maxSampleVolume;
+                        bool isEffectCommandUsed = false;
+                        bool isVolumeCommandUsed = false;
+                        bool isPanningCommandUsed = false;
 
-                    float sampleVolume = 1.0f;
-
-                    if (currentlyPlayingSample != null)
-                    {
-                        sampleVolume = currentlyPlayingSample.Value.Volume;
-                    }
-
-                    if (trackLineData.EffectNumber != null)
-                    {
-                        try
-                        {
-                            byte[] values = xmUtils.GetXMEffect(trackLineData.EffectNumber, trackLineData.EffectValue, xmNote, xmInstrument);
-
-                            if ((values[0] + values[1]) > 0)
-                            {
-                                isEffectCommandUsed = true;
-                                xmEffectNumber = values[0];
-                                xmEffectValue = values[1];
-                            }
-                        }
-                        catch (ConversionException e)
-                        {
-                            string errorMessage = string.Format("row {0}, channel {1}: {2}", currentRow, currentChannel, e.Message);
-                            OnReportProgress(new EventReportProgressArgs(errorMessage, MsgType.ERROR));
-                        }
-                    }
-
-                    // volume column (volume column got priority before panning)
-                    if (trackLineData.Volume != null)
-                    {
-                        xmVolume = xmUtils.GetVolumeColumnEffectFromVolume(trackLineData.Volume);
-                        isVolumeCommandUsed = xmVolume > 0;
-
-                        if (isVolumeCommandUsed == false && isEffectCommandUsed == false)
-                        {
-                            // transpose possible parseable command from volume to effect columns
-                            // G|U|D|I|O|B|Q|R|Y|C
-                            byte[] values = xmUtils.TransposeVolumeToCommandEffect(trackLineData.Volume);
-                            if ((values[0] + values[1]) > 0)
-                            {
-                                isEffectCommandUsed = true;
-                                xmEffectNumber = values[0];
-                                xmEffectValue = values[1];
-                            }
-                        }
-                    }
-
-                    // only with VOLUME_SCALING_MODE = COLUMN
-                    if (Settings.VolumeScalingMode == VOLUME_SCALING_MODE.COLUMN)
-                    {
-                        bool sampleNeedsVolumeScaling =
-                            currentlyPlayingSample != null && currentlyPlayingSample.Value.Volume != 1.0;
-                        bool doesTriggerSample = trackLineData.Note != null && trackLineData.Instrument != null;
-                        
-                        // if volume column command is used, then scale it
-                        if (sampleNeedsVolumeScaling && isVolumeCommandUsed && XMExtras.IsVolumeSetOnVolumeColumn(xmVolume))
+                        if (trackLineData.Note != null)
                         {
                             try
                             {
-                                xmVolume = XMExtras.ScaleVolumeFromVolumeCommand(xmVolume, sampleVolume);
+                                xmNote = XMUtils.GetXMNote(trackLineData.Note);
+                                compressionValue = (byte)(compressionValue + noteBit);
                             }
-                            catch (ConversionException e)
+                            catch (Exception e)
                             {
-                                string errorMessage = string.Format("row {0}, channel {1}: {2}", currentRow, currentChannel, e.Message);
-                                OnReportProgress(new EventReportProgressArgs(errorMessage, MsgType.ERROR));
+                                OnReportProgress(new EventReportProgressArgs(
+                                    ConversionDiagnostics.FormatError(string.Format("pattern row {0}, channel {1} note '{2}' conversion", currentRow, currentChannel, trackLineData.Note), e), MsgType.ERROR));
                             }
-                            sampleNeedsVolumeScaling = false;
                         }
-
-                        // if effect command is used, then scale it
-                        if (sampleNeedsVolumeScaling && isEffectCommandUsed && XMExtras.IsVolumeSetOnEffectColumn(xmEffectNumber))
+                        if (trackLineData.Instrument != null)
                         {
                             try
                             {
-                                xmEffectValue = XMExtras.ScaleVolumeFromEffectCommand(xmEffectValue, sampleVolume);
+                                compressionValue = (byte)(compressionValue + instrumentBit);
+                                xmInstrument = (byte)(Int16.Parse(trackLineData.Instrument, System.Globalization.NumberStyles.HexNumber) + 1);
+                                if (xmNote != 0)
+                                {
+                                    int xmSample = xmUtils.GetPlayedSampleFromKeymap(xmNote, xmInstrument);
+                                    // figure out which sample will play for this.
+                                    if (instruments[xmInstrument - 1].Samples.Length > xmSample)
+                                    {
+                                        playingSamplesMap[currentChannel] = instruments[xmInstrument - 1].Samples[xmSample];
+                                    }
+
+                                }
                             }
-                            catch (ConversionException e)
+                            catch (Exception e)
                             {
-                                string errorMessage = string.Format("row {0}, channel {1}: {2}", currentRow, currentChannel, e.Message);
-                                OnReportProgress(new EventReportProgressArgs(errorMessage, MsgType.ERROR));
+                                OnReportProgress(new EventReportProgressArgs(
+                                    ConversionDiagnostics.FormatError(string.Format("pattern row {0}, channel {1} instrument '{2}' conversion", currentRow, currentChannel, trackLineData.Instrument), e), MsgType.ERROR));
+                                xmInstrument = 0;
                             }
-                            sampleNeedsVolumeScaling = false;
                         }
 
-                        // if sample is triggered and needs volume scaling, check for any free slot
-                        if (sampleNeedsVolumeScaling && doesTriggerSample)
+                        // the currently playing sample in the channel
+                        SampleData? currentlyPlayingSample = null;
+                        if (playingSamplesMap.ContainsKey(currentChannel))
+                            currentlyPlayingSample = playingSamplesMap[currentChannel];
+
+                        int sampleDefaultVolume = currentlyPlayingSample != null ?
+                            currentlyPlayingSample.Value.DefaultVolume : maxSampleVolume;
+
+                        float sampleVolume = 1.0f;
+
+                        if (currentlyPlayingSample != null)
                         {
-                            // the real sample volume is relative with the default volume
-                            sampleVolume *= (float)currentlyPlayingSample.Value.DefaultVolume / (float)maxSampleVolume;
+                            sampleVolume = currentlyPlayingSample.Value.Volume;
+                        }
 
-                            // try to fill on volume column first
-                            if (isVolumeCommandUsed == false)
+                        if (trackLineData.EffectNumber != null)
+                        {
+                            try
                             {
-                                try
-                                {
-                                    xmVolume = XMExtras.ScaleVolumeFromVolumeCommand(sampleVolume);
-                                    isVolumeCommandUsed = true;
-                                }
-                                catch (ConversionException e)
-                                {
-                                    string errorMessage = string.Format("row {0}, channel {1}: {2}", currentRow, currentChannel, e.Message);
-                                    OnReportProgress(new EventReportProgressArgs(errorMessage, MsgType.ERROR));
-                                }
-                                sampleNeedsVolumeScaling = false;
-                            }
-                            
-                            // try to fill on effect column
-                            if (sampleNeedsVolumeScaling && isEffectCommandUsed == false)
-                            {
-                                byte[] values = new byte[2];
+                                byte[] values = xmUtils.GetXMEffect(trackLineData.EffectNumber, trackLineData.EffectValue, xmNote, xmInstrument);
 
-                                // transpose possible parseable command from volume to effect columns
-                                // G|U|D|J|K|Q|B|R|Y|C
-                                try
-                                {
-                                    values = XMExtras.ScaleVolumeFromEffectCommand(sampleVolume);
-                                }
-                                catch (Exception e)
-                                {
-                                    string errorMessage = string.Format("row {0}, channel {1}: {2}", currentRow, currentChannel, e.Message);
-                                    OnReportProgress(new EventReportProgressArgs(errorMessage, MsgType.ERROR));
-                                }
                                 if ((values[0] + values[1]) > 0)
                                 {
                                     isEffectCommandUsed = true;
                                     xmEffectNumber = values[0];
                                     xmEffectValue = values[1];
                                 }
-                                sampleNeedsVolumeScaling = false;
+                            }
+                            catch (Exception e)
+                            {
+                                OnReportProgress(new EventReportProgressArgs(
+                                    ConversionDiagnostics.FormatError(string.Format("pattern row {0}, channel {1} effect '{2}/{3}' conversion", currentRow, currentChannel, trackLineData.EffectNumber, trackLineData.EffectValue), e), MsgType.ERROR));
                             }
                         }
 
-                        // if still sample needs scaling a conversion error is thrown
-                        if (sampleNeedsVolumeScaling)
+                        // volume column (volume column got priority before panning)
+                        if (trackLineData.Volume != null)
                         {
-                            // no empty slot free, a log error conversion is thrown
-                            string errorMessage = string.Format("row {0}, channel {1}: {2}", currentRow, currentChannel, "Cannot apply scaled volume for this channel due to missing free slots");
-                            OnReportProgress(new EventReportProgressArgs(errorMessage, MsgType.ERROR));
-                        }
-
-                    }
-
-                    // delay column
-                    if (trackLineData.Delay != null)
-                    {
-                        if (isEffectCommandUsed == false)
-                        {
-                            byte[] values = xmUtils.TransposeDelayToCommandEffect(trackLineData.Delay);
-                            isEffectCommandUsed = true;
-                            xmEffectNumber = values[0];
-                            xmEffectValue = values[1];
-                        }
-                        else
-                        {
-                            // no empty slot free, a log error conversion is thrown
-                            string errorMessage = string.Format("row {0}, channel {1}: {2}", currentRow, currentChannel, "Cannot apply delay for this channel due to missing free slots");
-                            OnReportProgress(new EventReportProgressArgs(errorMessage, MsgType.ERROR));
-                        }
-                    }
-
-                    // panning column
-                    if (trackLineData.Panning != null)
-                    {
-                        if (isVolumeCommandUsed == false)
-                        {
-                            xmVolume = xmUtils.GetVolumeColumnEffectFromPanning(trackLineData.Panning);
-                            isPanningCommandUsed = xmVolume > 0;
-                        }
-                        if (isPanningCommandUsed == false && isEffectCommandUsed == false)
-                        {
-                            byte[] values = xmUtils.TransposePanningToCommandEffect(trackLineData.Panning);
-                            if ((values[0] + values[1]) > 0)
+                            try
                             {
+                                xmVolume = xmUtils.GetVolumeColumnEffectFromVolume(trackLineData.Volume);
+                                isVolumeCommandUsed = xmVolume > 0;
+
+                                if (isVolumeCommandUsed == false && isEffectCommandUsed == false)
+                                {
+                                    // transpose possible parseable command from volume to effect columns
+                                    // G|U|D|I|O|B|Q|R|Y|C
+                                    byte[] values = xmUtils.TransposeVolumeToCommandEffect(trackLineData.Volume);
+                                    if ((values[0] + values[1]) > 0)
+                                    {
+                                        isEffectCommandUsed = true;
+                                        xmEffectNumber = values[0];
+                                        xmEffectValue = values[1];
+                                    }
+                                }
+                            }
+                            catch (Exception e)
+                            {
+                                OnReportProgress(new EventReportProgressArgs(
+                                    ConversionDiagnostics.FormatError(string.Format("pattern row {0}, channel {1} volume '{2}' conversion", currentRow, currentChannel, trackLineData.Volume), e), MsgType.ERROR));
+                            }
+                        }
+
+                        // only with VOLUME_SCALING_MODE = COLUMN
+                        if (Settings.VolumeScalingMode == VOLUME_SCALING_MODE.COLUMN)
+                        {
+                            bool sampleNeedsVolumeScaling =
+                                currentlyPlayingSample != null && currentlyPlayingSample.Value.Volume != 1.0;
+                            bool doesTriggerSample = trackLineData.Note != null && trackLineData.Instrument != null;
+
+                            // if volume column command is used, then scale it
+                            if (sampleNeedsVolumeScaling && isVolumeCommandUsed && XMExtras.IsVolumeSetOnVolumeColumn(xmVolume))
+                            {
+                                try
+                                {
+                                    xmVolume = XMExtras.ScaleVolumeFromVolumeCommand(xmVolume, sampleVolume);
+                                }
+                                catch (Exception e)
+                                {
+                                    OnReportProgress(new EventReportProgressArgs(
+                                        ConversionDiagnostics.FormatError(string.Format("pattern row {0}, channel {1} volume scaling conversion", currentRow, currentChannel), e), MsgType.ERROR));
+                                }
+                                sampleNeedsVolumeScaling = false;
+                            }
+
+                            // if effect command is used, then scale it
+                            if (sampleNeedsVolumeScaling && isEffectCommandUsed && XMExtras.IsVolumeSetOnEffectColumn(xmEffectNumber))
+                            {
+                                try
+                                {
+                                    xmEffectValue = XMExtras.ScaleVolumeFromEffectCommand(xmEffectValue, sampleVolume);
+                                }
+                                catch (Exception e)
+                                {
+                                    OnReportProgress(new EventReportProgressArgs(
+                                        ConversionDiagnostics.FormatError(string.Format("pattern row {0}, channel {1} volume scaling conversion", currentRow, currentChannel), e), MsgType.ERROR));
+                                }
+                                sampleNeedsVolumeScaling = false;
+                            }
+
+                            // if sample is triggered and needs volume scaling, check for any free slot
+                            if (sampleNeedsVolumeScaling && doesTriggerSample)
+                            {
+                                // the real sample volume is relative with the default volume
+                                sampleVolume *= (float)currentlyPlayingSample.Value.DefaultVolume / (float)maxSampleVolume;
+
+                                // try to fill on volume column first
+                                if (isVolumeCommandUsed == false)
+                                {
+                                    try
+                                    {
+                                        xmVolume = XMExtras.ScaleVolumeFromVolumeCommand(sampleVolume);
+                                        isVolumeCommandUsed = true;
+                                    }
+                                    catch (Exception e)
+                                    {
+                                        OnReportProgress(new EventReportProgressArgs(
+                                            ConversionDiagnostics.FormatError(string.Format("pattern row {0}, channel {1} volume scaling conversion", currentRow, currentChannel), e), MsgType.ERROR));
+                                    }
+                                    sampleNeedsVolumeScaling = false;
+                                }
+
+                                // try to fill on effect column
+                                if (sampleNeedsVolumeScaling && isEffectCommandUsed == false)
+                                {
+                                    byte[] values = new byte[2];
+
+                                    // transpose possible parseable command from volume to effect columns
+                                    // G|U|D|J|K|Q|B|R|Y|C
+                                    try
+                                    {
+                                        values = XMExtras.ScaleVolumeFromEffectCommand(sampleVolume);
+                                    }
+                                    catch (Exception e)
+                                    {
+                                        OnReportProgress(new EventReportProgressArgs(
+                                            ConversionDiagnostics.FormatError(string.Format("pattern row {0}, channel {1} volume scaling conversion", currentRow, currentChannel), e), MsgType.ERROR));
+                                    }
+                                    if ((values[0] + values[1]) > 0)
+                                    {
+                                        isEffectCommandUsed = true;
+                                        xmEffectNumber = values[0];
+                                        xmEffectValue = values[1];
+                                    }
+                                    sampleNeedsVolumeScaling = false;
+                                }
+                            }
+
+                            // if still sample needs scaling a conversion error is thrown
+                            if (sampleNeedsVolumeScaling)
+                            {
+                                // no empty slot free, a log error conversion is thrown
+                                string errorMessage = string.Format("row {0}, channel {1}: {2}", currentRow, currentChannel, "Cannot apply scaled volume for this channel due to missing free slots");
+                                OnReportProgress(new EventReportProgressArgs(errorMessage, MsgType.ERROR));
+                            }
+
+                        }
+
+                        // delay column
+                        if (trackLineData.Delay != null)
+                        {
+                            if (isEffectCommandUsed == false)
+                            {
+                                byte[] values = xmUtils.TransposeDelayToCommandEffect(trackLineData.Delay);
                                 isEffectCommandUsed = true;
                                 xmEffectNumber = values[0];
                                 xmEffectValue = values[1];
                             }
+                            else
+                            {
+                                // no empty slot free, a log error conversion is thrown
+                                string errorMessage = string.Format("row {0}, channel {1}: {2}", currentRow, currentChannel, "Cannot apply delay for this channel due to missing free slots");
+                                OnReportProgress(new EventReportProgressArgs(errorMessage, MsgType.ERROR));
+                            }
                         }
-                    }
-                    
-                    // apply global commands to the current effect column
-                    if (isMasterTrackCommandUsed && !isEffectCommandUsed)
-                    {
-                        isEffectCommandUsed = true;                        
-                        xmEffectNumber = masterTrackCommand[0];
-                        xmEffectValue = masterTrackCommand[1];
-                        
-                        //currentMasterTrackColumnToParse++;                        
-                        isMasterTrackCommandUsed = false;
-                    } 
-                    
-                    // xm volume column binary switch                    
-                    if (isPanningCommandUsed || isVolumeCommandUsed)                    
-                        compressionValue = (byte)(compressionValue + volumeColBit);                    
-                    if (xmEffectNumber > 0) 
-                        compressionValue = (byte)(compressionValue + effectTypeBit);
-                    if (xmEffectValue > 0) 
-                        compressionValue = (byte)(compressionValue + effectParamBit);
 
-                    // this might require a little explanation.
-                    // row/track data, wherever is not completely filled with note, instrument, volume col, 
-                    // effect type, effect value 
-                    // is packaged in this way: 
-                    // the first byte means the type of values, and from second the values to put.                   
-                    // an empty row/track data byte is byte value 128 
-                    // the values order, starting from the less significant bit are
-                    // 
-                    // 1        1           1           1           1
-                    // note     instrument  volume col  effect type effect value
-                    // 
-                    // so, for example, a value of 26 in bit is 11010 that means note, instrument and effect type filled.
-                    // Therefore the first byte will be 154 (128 + 26)
-                    // See the specs for a better idea
+                        // panning column
+                        if (trackLineData.Panning != null)
+                        {
+                            try
+                            {
+                                if (isVolumeCommandUsed == false)
+                                {
+                                    xmVolume = xmUtils.GetVolumeColumnEffectFromPanning(trackLineData.Panning);
+                                    isPanningCommandUsed = xmVolume > 0;
+                                }
+                                if (isPanningCommandUsed == false && isEffectCommandUsed == false)
+                                {
+                                    byte[] values = xmUtils.TransposePanningToCommandEffect(trackLineData.Panning);
+                                    if ((values[0] + values[1]) > 0)
+                                    {
+                                        isEffectCommandUsed = true;
+                                        xmEffectNumber = values[0];
+                                        xmEffectValue = values[1];
+                                    }
+                                }
+                            }
+                            catch (Exception e)
+                            {
+                                OnReportProgress(new EventReportProgressArgs(
+                                    ConversionDiagnostics.FormatError(string.Format("pattern row {0}, channel {1} panning '{2}' conversion", currentRow, currentChannel, trackLineData.Panning), e), MsgType.ERROR));
+                            }
+                        }
 
-                    // writes the package byte only if not all values are valorized                    
-                    if (compressionValue != allValuesFilledBit)
-                    {
-                        patternDataStream.WriteByte(compressionValue);
-                    }
-                    // checks for every bit of package byte to understand which values has to store in
-                    if (((compressionValue & 0x1)) > 0)
-                    {
-                        patternDataStream.WriteByte(xmNote);
-                    }
-                    if (((compressionValue & 0x3) >> 1) > 0)
-                    {
-                        patternDataStream.WriteByte(xmInstrument);
-                    }
-                    if (((compressionValue & 0x7) >> 2) > 0)
-                    {
-                        patternDataStream.WriteByte(xmVolume);
-                    }
-                    if (((compressionValue & 0xf) >> 3) > 0)
-                    {
-                        patternDataStream.WriteByte(xmEffectNumber);
-                    }
-                    if (((compressionValue & 0x1f) >> 4) > 0)
-                    {
-                        patternDataStream.WriteByte(xmEffectValue);
-                    }
+                        // apply global commands to the current effect column
+                        if (isMasterTrackCommandUsed && !isEffectCommandUsed)
+                        {
+                            isEffectCommandUsed = true;
+                            xmEffectNumber = masterTrackCommand[0];
+                            xmEffectValue = masterTrackCommand[1];
 
+                            isMasterTrackCommandUsed = false;
+                        }
+
+                        // xm volume column binary switch
+                        if (isPanningCommandUsed || isVolumeCommandUsed)
+                            compressionValue = (byte)(compressionValue + volumeColBit);
+                        if (xmEffectNumber > 0)
+                            compressionValue = (byte)(compressionValue + effectTypeBit);
+                        if (xmEffectValue > 0)
+                            compressionValue = (byte)(compressionValue + effectParamBit);
+
+                        // writes the package byte only if not all values are valorized
+                        if (compressionValue != allValuesFilledBit)
+                        {
+                            patternDataStream.WriteByte(compressionValue);
+                        }
+                        // checks for every bit of package byte to understand which values has to store in
+                        if (((compressionValue & 0x1)) > 0)
+                        {
+                            patternDataStream.WriteByte(xmNote);
+                        }
+                        if (((compressionValue & 0x3) >> 1) > 0)
+                        {
+                            patternDataStream.WriteByte(xmInstrument);
+                        }
+                        if (((compressionValue & 0x7) >> 2) > 0)
+                        {
+                            patternDataStream.WriteByte(xmVolume);
+                        }
+                        if (((compressionValue & 0xf) >> 3) > 0)
+                        {
+                            patternDataStream.WriteByte(xmEffectNumber);
+                        }
+                        if (((compressionValue & 0x1f) >> 4) > 0)
+                        {
+                            patternDataStream.WriteByte(xmEffectValue);
+                        }
+
+                    }
+                    else
+                    {
+                        patternDataStream.WriteByte(emptyBit);
+                    }
                 }
-                else
+                catch (Exception e)
                 {
+                    // last line of defense for this cell: log with full stack, write an empty cell
+                    OnReportProgress(new EventReportProgressArgs(
+                        ConversionDiagnostics.FormatError(string.Format("pattern row {0}, channel {1} conversion", currentRow, currentChannel), e), MsgType.ERROR));
+
                     patternDataStream.WriteByte(emptyBit);
                 }
             }
