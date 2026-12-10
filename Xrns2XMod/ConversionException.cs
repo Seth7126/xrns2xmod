@@ -7,13 +7,13 @@ namespace Xrns2XMod
 {
     public class ConversionException : Exception
     {
-        //public enum ERROR { SOURCE, DESTINATION }
-
-        //public ERROR Error { get; private set; }
-
         public ConversionException(string message) : base(message)
         {
-            //this.Error = error;
+        }
+
+        public ConversionException(string message, Exception innerException)
+            : base(message, innerException)
+        {
         }
     }
 }
