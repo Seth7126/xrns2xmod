@@ -860,6 +860,18 @@ namespace Xrns2XMod
 
             return value;
         }
+		        /// <summary>
+        /// Exposes the converter internal state for JSON dumps.
+        /// </summary>
+        public virtual object GetInternalState()
+        {
+            return new
+            {
+                ticksPerRow = this.ticksPerRow,
+                channels = this.channelData,
+                instruments = this.instrumentsList
+            };
+        }
 
     }
 }
