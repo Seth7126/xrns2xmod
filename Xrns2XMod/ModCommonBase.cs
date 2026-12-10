@@ -83,6 +83,7 @@ namespace Xrns2XMod
         }
 
 
+
         public void ComputeTickPerRowForCurrentLine(TrackLineData[] trackLineData, int currentRow, int numChannels)
         {
             if (currentRow % numChannels == 0)
@@ -90,6 +91,9 @@ namespace Xrns2XMod
                 for (int i = 0; i < numChannels; i++)
                 {
                     int track = currentRow++;
+
+                    if (track < 0 || track >= trackLineData.Length)
+                        continue;
 
                     TrackLineData trackData = trackLineData[track];
 
@@ -100,11 +104,11 @@ namespace Xrns2XMod
                             char[] commandEffectSplitted = trackData.EffectNumber.ToCharArray();
                             char effType = commandEffectSplitted[0];
                             char effCom = commandEffectSplitted[1];
-                            
+
                             int effVal = Int16.Parse(trackData.EffectValue, System.Globalization.NumberStyles.HexNumber);
 
-                            char commandForTicks = 
-                                playbackEngineVersion == Constants.MOD_VERSION_COMPATIBLE ? 
+                            char commandForTicks =
+                                playbackEngineVersion == Constants.MOD_VERSION_COMPATIBLE ?
                                 'L' : 'K';
 
                             if (effCom.Equals(commandForTicks))
