@@ -15,7 +15,7 @@ namespace Xrns2XMod
 
         //public static readonly int[] COMPATIBILITY_SCHEMA_LIST = new int[] { 54, 63, 64 };
 
-        // Invoke the ReportProgress event; 
+        // Invoke the ReportProgress event;
         protected void OnReportProgress(EventReportProgressArgs e)
         {
             if (ReportProgress != null)
@@ -40,7 +40,20 @@ namespace Xrns2XMod
 
             XmlSerializer xmlSerializer = new XmlSerializer(typeof(RenoiseSong));
 
-            RenoiseSong renoiseSong = (RenoiseSong)xmlSerializer.Deserialize(songStream);
+            RenoiseSong renoiseSong;
+
+            try
+            {
+                renoiseSong = (RenoiseSong)xmlSerializer.Deserialize(songStream);
+            }
+            catch (Exception e)
+            {
+                // XML deserialization is all-or-nothing: log the full stack, then abort.
+                OnReportProgress(new EventReportProgressArgs(
+                    ConversionDiagnostics.FormatError("Song.xml deserialization", e), MsgType.ERROR));
+
+                throw new ConversionException("Song.xml deserialization failed: " + e.Message, e);
+            }
 
             try
             {
@@ -112,147 +125,40 @@ namespace Xrns2XMod
             pattern[GetPatternIndex(columnCount, row, column)] = val;
         }
 
-        //private ChannelProperties[] GetChannelProperties(RenoiseSongTracks tracks, int numChannels)
-        //{
-
-        //    var emptyChannelProperties = new ChannelProperties();
-        //    emptyChannelProperties.gainRatio = 1.0f;
-        //    emptyChannelProperties.panning = 0.5f;
-        //    IList<ChannelProperties> channels = Enumerable.Repeat(emptyChannelProperties, numChannels).ToList();
-
-        //    for (int i = 0; i < tracks.SequencerTrack.Length; ++i)
-        //    {
-        //        var track = tracks.SequencerTrack[i];
-        //        System.Diagnostics.Debug.WriteLine(string.Format("Seq Track: {0} / {1}", i, track.Name));
-        //    }
-
-        //    for (int i = 0; i < channels.Count; ++i)
-        //    {
-        //        var x = channels[i];
-        //        System.Diagnostics.Debug.WriteLine(string.Format("V1 channel property: {0} gain {1} pan {2}", i, x.gainRatio, x.panning));
-        //    }
-
-        //    // ok let's try to fake delay effects by creating shifted patterns.
-        //    for (int ixrnsSeqTrack = tracks.SequencerTrack.Length - 1; ixrnsSeqTrack >= 0; --ixrnsSeqTrack)// go in reverse order so the column indices always match
-        //    {
-        //        var xrnsTrack = tracks.SequencerTrack[ixrnsSeqTrack];
-        //        if (xrnsTrack.FilterDevices.Devices.DelayDevice == null)
-        //            continue;
-        //        if (xrnsTrack.FilterDevices.Devices.DelayDevice.Length < 1)
-        //            continue;
-        //        var delayDevice = xrnsTrack.FilterDevices.Devices.DelayDevice[0];
-        //        if (!Utility.IsNearlyEqual(delayDevice.IsActive.Value, 1.0, 0.05))
-        //            continue;
-        //        if (!Utility.IsNearlyEqual(delayDevice.LineSync.Value, 1.0, 0.05))// only care when it's line-sync'd.
-        //            continue;
-        //        int lineDelay = (int)delayDevice.LSyncTime.Value;
-        //        float attenuationRatio = delayDevice.TrackSend.Value / 127.0f;// TrackSend is from 0-127, representing -inf to 0.0db.
-        //        float panning = (delayDevice.LTapPan.Value + delayDevice.RTapPan.Value) / 2;// 0 = left, 1 = right
-
-        //        for (int ixrnsNoteColumn = xrnsTrack.NumberOfVisibleNoteColumns - 1; ixrnsNoteColumn >= 0; --ixrnsNoteColumn)
-        //        {
-        //            System.Diagnostics.Debug.WriteLine(string.Format("Applying delay to track {4}, notecol:{5} / {0} linedelay {1} gain {2} pan {3}", ixrnsSeqTrack, xrnsTrack.Name, lineDelay, attenuationRatio, panning, ixrnsNoteColumn));
-
-        //            int oldColumnIndex = tracks.SequencerTrack.Take(ixrnsSeqTrack).Sum(o => o.NumberOfVisibleNoteColumns);
-        //            int newColumnIndex = oldColumnIndex + 1;
-
-        //            // generate a new track!
-        //            List<TrackLineData> carryoverEntries = new List<TrackLineData>();
-        //            for (int pi = 0; pi < songData.Patterns.Length; ++pi)
-        //            {
-        //                var pattern = songData.Patterns[pi];
-        //                List<TrackLineData> newPatternData = new List<TrackLineData>();
-        //                int newColumnCount = numChannels + 1;
-        //                // it's column-major. so indices to tracksLineData are like this:
-        //                // |  0  |  1  |  2  |
-        //                // |-----+-----+-----+
-        //                // |  3  |  4  |  5  |
-        //                // so to add a new column of data, just insert a blank cell right next to the item. simplest algorithm is to copy items one-by-one, inserting when necessary.
-        //                for (int iold = 0; iold < pattern.TracksLineData.Length; ++iold)
-        //                {
-        //                    var entry = pattern.TracksLineData[iold];
-        //                    int row = iold / numChannels;
-        //                    int column = iold - (row * numChannels);
-        //                    newPatternData.Add(entry);
-        //                    if (column == oldColumnIndex)
-        //                    {
-        //                        newPatternData.Add(new TrackLineData());
-        //                    }
-        //                }
-
-        //                // the new column index is always oldindex+1.
-        //                // the column has been added to this pattern so copy items
-        //                for (int oldrow = 0; oldrow < pattern.NumRows - lineDelay; ++oldrow)
-        //                {
-        //                    int newRow = oldrow + lineDelay;
-        //                    TrackLineData newEntry = GetPatternCell(newPatternData, newColumnCount, oldrow, oldColumnIndex);
-        //                    SetPatternCell(newPatternData, newColumnCount, newRow, newColumnIndex, newEntry);
-        //                }
-
-        //                // copy previous carryover
-        //                for (int icarryover = 0; icarryover < carryoverEntries.Count; ++icarryover)
-        //                {
-        //                    SetPatternCell(newPatternData, newColumnCount, icarryover, newColumnIndex, carryoverEntries[icarryover]);
-        //                }
-
-        //                // and populate new carryover
-        //                carryoverEntries = new List<TrackLineData>(lineDelay);
-
-        //                for (int ioldrow = pattern.NumRows - lineDelay; ioldrow < pattern.NumRows; ++ioldrow)
-        //                {
-        //                    carryoverEntries.Add(GetPatternCell(newPatternData, newColumnCount, ioldrow, oldColumnIndex));
-        //                }
-
-
-        //                // save our work!
-        //                songData.Patterns[pi].TracksLineData = newPatternData.ToArray();
-
-        //            }// iterate patterns
-
-        //            var newChannelProperty = channels[oldColumnIndex];
-        //            newChannelProperty.gainRatio *= attenuationRatio;// you can just multiply ratios and everything is safe.
-        //            newChannelProperty.panning = panning;// no need to take into consideration the old panning. that would actually make it impossible to pan past 50% L or R.
-        //            channels.Insert(newColumnIndex, newChannelProperty);
-        //            songData.NumChannels++;
-        //        }
-        //    }
-
-
-        //    for (int i = 0; i < songData.ChannelProperties.Count; ++i)
-        //    {
-        //        var x = songData.ChannelProperties[i];
-        //        System.Diagnostics.Debug.WriteLine(string.Format("Final channel property: {0} gain {1} pan {2}", i, x.gainRatio, x.panning));
-        //    }
-        //    return songData;
-
-        //}
-
         private void LoadFromIni(SongData songData, string inputFile)
         {
             IniWrapper iniWrapper = new IniWrapper(inputFile, false);
 
-            OnReportProgress(new EventReportProgressArgs(String.Format("Looking on ini path: {0}{1}", Environment.NewLine, iniWrapper.IniPath),  MsgType.INFO));
+            OnReportProgress(new EventReportProgressArgs(String.Format("Looking on ini path: {0}{1}", Environment.NewLine, iniWrapper.IniPath), MsgType.INFO));
 
             string message = String.Format("Song configuration {0} found", iniWrapper.IsIniLoad ? String.Empty : "not");
 
             OnReportProgress(new EventReportProgressArgs(message, MsgType.INFO));
 
             if (iniWrapper.IsIniLoad)
-            {                
+            {
                 for (int ci = 0; ci < songData.NumInstruments; ci++)
                 {
+                    if (songData.Instruments[ci].Samples == null)
+                        continue;
+
                     for (int si = 0; si < songData.Instruments[ci].Samples.Length; si++)
                     {
-                        songData.Instruments[ci].Samples[si].DefaultVolume = (byte)iniWrapper.ReadDefaultVolumeSample(ci, si);
-                        songData.Instruments[ci].Samples[si].SampleFreq = iniWrapper.ReadFreqSample(ci, si);
-						songData.Instruments[ci].Samples[si].SincInterpolationPoints = (int)iniWrapper.ReadSincInterpolationPoints(ci, si);
+                        try
+                        {
+                            songData.Instruments[ci].Samples[si].DefaultVolume = (byte)iniWrapper.ReadDefaultVolumeSample(ci, si);
+                            songData.Instruments[ci].Samples[si].SampleFreq = iniWrapper.ReadFreqSample(ci, si);
+                            songData.Instruments[ci].Samples[si].SincInterpolationPoints = (int)iniWrapper.ReadSincInterpolationPoints(ci, si);
+                        }
+                        catch (Exception e)
+                        {
+                            OnReportProgress(new EventReportProgressArgs(
+                                ConversionDiagnostics.FormatError(String.Format("ini settings, instrument {0}, sample {1}", ci, si), e), MsgType.ERROR));
+                        }
                     }
                 }
             }
-
         }
-
-
 
         private byte[] GetPatternOrderTable(PatternSequenceEntry[] sequenceEntry)
         {
@@ -260,304 +166,340 @@ namespace Xrns2XMod
 
             for (int i = 0; i < sequenceEntry.Length; i++)
             {
-                patternSequence[i] = (byte)sequenceEntry[i].Pattern;
+                try
+                {
+                    patternSequence[i] = (byte)sequenceEntry[i].Pattern;
+                }
+                catch (Exception e)
+                {
+                    OnReportProgress(new EventReportProgressArgs(
+                        ConversionDiagnostics.FormatError(String.Format("pattern sequence entry {0} parsing", i), e), MsgType.ERROR));
+                    patternSequence[i] = 0;
+                }
             }
 
             return patternSequence;
         }
-#if RENOISE_37  
-        private InstrumentData[] GetInstrumentsData(RenoiseInstrument[] renoiseInstruments)  
-        {  
-            InstrumentData[] instrumentsData = new InstrumentData[renoiseInstruments.Length];  
-  
-            for (int ci = 0; ci < instrumentsData.Length; ci++)  
-            {  
-                instrumentsData[ci].Name = Utility.NullToString(renoiseInstruments[ci].Name);  
-  
-                InstrumentSampleEnvelopes envelopes = renoiseInstruments[ci].SampleEnvelopes;  
-  
-                if (envelopes != null)  
-                {  
-                    InstrumentPlayerEnvelope vol = envelopes.Volume;  
-                    if (vol != null)  
-                    {  
-                        instrumentsData[ci].VolumeEnabled = vol.IsActive;  
-                        if (vol.Nodes != null && vol.Nodes.Points != null)  
-                            instrumentsData[ci].EnvVolumePoints = vol.Nodes.Points;  
-                        instrumentsData[ci].VolumeFadeOut = vol.Decay;  
-                        instrumentsData[ci].VolumeSustainEnabled = vol.SustainIsActive;  
-                        instrumentsData[ci].VolumeSustainPoint = vol.SustainPos;  
-                        instrumentsData[ci].VolumeLoopEnabled = vol.LoopMode != InstrumentPlayerEnvelopeLoopMode.Off;  
-                        instrumentsData[ci].VolumeLoopStart = vol.LoopStart;  
-                        instrumentsData[ci].VolumeLoopEnd = vol.LoopEnd;  
-                    }  
-  
-                    InstrumentPlayerEnvelope pan = envelopes.Pan;  
-                    if (pan != null)  
-                    {  
-                        instrumentsData[ci].PanningEnabled = pan.IsActive;  
-                        if (pan.Nodes != null && pan.Nodes.Points != null)  
-                            instrumentsData[ci].EnvPanningPoints = pan.Nodes.Points;  
-                        instrumentsData[ci].PanningSustainEnabled = pan.SustainIsActive;  
-                        instrumentsData[ci].PanningSustainPoint = pan.SustainPos;  
-                        instrumentsData[ci].PanningLoopEnabled = pan.LoopMode != InstrumentPlayerEnvelopeLoopMode.Off;  
-                        instrumentsData[ci].PanningLoopStart = pan.LoopStart;  
-                        instrumentsData[ci].PanningLoopEnd = pan.LoopEnd;  
-                    }  
-                }  
-  
-                // keymap - only noteOn are taken  
-                instrumentsData[ci].KeyMap = new int[120];  
-  
-                bool sampleExists = renoiseInstruments[ci].Samples != null  
-                    && renoiseInstruments[ci].Samples.Sample != null;  
-  
-                if (sampleExists)  
-                {  
-                    SampleSplitMapping[] noteOnMappings =  
-                        (renoiseInstruments[ci].SampleSplitMap != null  
-                         && renoiseInstruments[ci].SampleSplitMap.NoteOnMappings != null)  
-                        ? renoiseInstruments[ci].SampleSplitMap.NoteOnMappings.NoteOnMapping  
-                        : null;  
-  
-                    if (noteOnMappings != null)  
-                    {  
-                        foreach (SampleSplitMapping mapping in noteOnMappings)  
-                        {  
-                            int noteEnd = Math.Min(mapping.NoteEnd, 119);  
-                            for (int i = mapping.NoteStart; i <= noteEnd; i++)  
-                                instrumentsData[ci].KeyMap[i] = mapping.SampleIndex;  
-                        }  
-                    }  
-  
-                    instrumentsData[ci].Samples = GetSamplesData(renoiseInstruments[ci].Samples.Sample, noteOnMappings);  
-                }  
-                else  
-                {  
-                    instrumentsData[ci].Samples = new SampleData[0];  
-                }  
-            }  
-  
-            return instrumentsData;  
-        }  
-  
-        private SampleData[] GetSamplesData(InstrumentSample[] renoiseSamples, SampleSplitMapping[] noteOnMappings)  
-        {  
-            const int DefaultSampleVolume = 64;  
-            const int DefaultSincInterpolationPoints = 2; //BASS uses this as default  
-  
-            SampleData[] samples = new SampleData[renoiseSamples.Length];  
-  
-            for (int si = 0; si < samples.Length; si++)  
-            {  
-                samples[si].Name = renoiseSamples[si].Name;  
-                samples[si].Volume = Math.Abs(renoiseSamples[si].Volume);  
-                samples[si].LoopStart = renoiseSamples[si].LoopStart;  
-                samples[si].LoopEnd = renoiseSamples[si].LoopEnd;  
-                samples[si].Panning = renoiseSamples[si].Panning;  
-                samples[si].FineTune = renoiseSamples[si].Finetune;  
-                samples[si].LoopMode = renoiseSamples[si].LoopMode.ToString();  
-                samples[si].Transpose = renoiseSamples[si].Transpose;  
-                samples[si].RelNoteNumber = renoiseSamples[si].BaseNote;  
-                samples[si].DefaultVolume = DefaultSampleVolume;  
-                samples[si].SincInterpolationPoints = DefaultSincInterpolationPoints;  
-            }  
-  
-            // SampleSplitMapping might be not of the same length of InstrumentSample  
-            if (noteOnMappings != null)  
-            {  
-                bool warningKeyMapFound = false;  
-  
-                foreach (SampleSplitMapping mapping in noteOnMappings)  
-                {  
-                    int sampleIndex = mapping.SampleIndex;  
-                    if (sampleIndex < 0 || sampleIndex >= samples.Length)  
-                        continue;  
-  
-                    if (samples[sampleIndex].RelNoteNumber == 0)  
-                        samples[sampleIndex].RelNoteNumber = (sbyte)mapping.BaseNote;  
-                    else if (mapping.BaseNote != samples[sampleIndex].RelNoteNumber)  
-                        warningKeyMapFound = true;  
-                }  
-  
-                if (warningKeyMapFound)  
-                    OnReportProgress(new EventReportProgressArgs("Found Keymaps with same samples and different basenote", MsgType.WARNING));  
-            }  
-  
-            return samples;  
-        }  
-#else 
+
+#if RENOISE_37
         private InstrumentData[] GetInstrumentsData(RenoiseInstrument[] renoiseInstruments)
         {
             InstrumentData[] instrumentsData = new InstrumentData[renoiseInstruments.Length];
 
             for (int ci = 0; ci < instrumentsData.Length; ci++)
             {
-                instrumentsData[ci].Name = Utility.NullToString(renoiseInstruments[ci].Name);
-
-                SampleModulationSet sms = renoiseInstruments[ci].SampleGenerator.ModulationSets.ModulationSet[0];
-
-                if (sms.Devices != null)
+                try
                 {
-                    if (sms.Devices.SampleCompatibilityModulationDevice != null)
+                    instrumentsData[ci].Name = Utility.NullToString(renoiseInstruments[ci].Name);
+
+                    InstrumentSampleEnvelopes envelopes = renoiseInstruments[ci].SampleEnvelopes;
+
+                    if (envelopes != null)
                     {
-                        foreach (SampleCompatibilityModulationDevice scmd in sms.Devices.SampleCompatibilityModulationDevice)
+                        InstrumentPlayerEnvelope vol = envelopes.Volume;
+                        if (vol != null)
                         {
-                            switch (scmd.Target)
-                            {
-                                case SampleCompatibilityModulationDeviceTarget.Volume:
-                                    // volume         
-
-                                    instrumentsData[ci].VolumeEnabled = Convert.ToBoolean(scmd.IsActive.Value);
-                                    instrumentsData[ci].EnvVolumePoints = scmd.EnvelopeNodes.Points;
-                                    instrumentsData[ci].VolumeFadeOut = (int)scmd.EnvelopeDecay.Value;
-
-                                    instrumentsData[ci].VolumeSustainEnabled = scmd.EnvelopeSustainIsActive;
-
-                                    instrumentsData[ci].VolumeSustainPoint = scmd.EnvelopeSustainPos;
-
-                                    instrumentsData[ci].VolumeLoopEnabled = scmd.EnvelopeLoopMode != SampleCompatibilityModulationDeviceEnvelopeLoopMode.Off;
-
-                                    instrumentsData[ci].VolumeLoopStart = scmd.EnvelopeLoopStart;
-                                    instrumentsData[ci].VolumeLoopEnd = scmd.EnvelopeLoopEnd;
-
-                                    break;
-                                case SampleCompatibilityModulationDeviceTarget.Panning:
-
-                                    //panning
-                                    instrumentsData[ci].PanningEnabled = Convert.ToBoolean(scmd.IsActive.Value);
-
-                                    instrumentsData[ci].EnvPanningPoints = scmd.EnvelopeNodes.Points;
-                                    instrumentsData[ci].PanningLoopStart = scmd.EnvelopeLoopStart;
-                                    instrumentsData[ci].PanningLoopEnd = scmd.EnvelopeLoopEnd;
-
-                                    instrumentsData[ci].PanningSustainEnabled = scmd.EnvelopeSustainIsActive;
-
-                                    instrumentsData[ci].PanningSustainPoint = scmd.EnvelopeSustainPos;
-
-                                    instrumentsData[ci].PanningLoopEnabled = scmd.EnvelopeLoopMode != SampleCompatibilityModulationDeviceEnvelopeLoopMode.Off;
-
-                                    break;
-                            }
+                            instrumentsData[ci].VolumeEnabled = vol.IsActive;
+                            if (vol.Nodes != null && vol.Nodes.Points != null)
+                                instrumentsData[ci].EnvVolumePoints = vol.Nodes.Points;
+                            instrumentsData[ci].VolumeFadeOut = vol.Decay;
+                            instrumentsData[ci].VolumeSustainEnabled = vol.SustainIsActive;
+                            instrumentsData[ci].VolumeSustainPoint = vol.SustainPos;
+                            instrumentsData[ci].VolumeLoopEnabled = vol.LoopMode != InstrumentPlayerEnvelopeLoopMode.Off;
+                            instrumentsData[ci].VolumeLoopStart = vol.LoopStart;
+                            instrumentsData[ci].VolumeLoopEnd = vol.LoopEnd;
                         }
-                    }
-                    else if (sms.Devices.SampleEnvelopeModulationDevice != null)
-                    {
-                        const double DeltaValue = 10.665;
 
-                        foreach (SampleEnvelopeModulationDevice semd in sms.Devices.SampleEnvelopeModulationDevice)
+                        InstrumentPlayerEnvelope pan = envelopes.Pan;
+                        if (pan != null)
                         {
-                            switch (semd.Target)
-                            {
-                                case SampleEnvelopeModulationDeviceTarget.Volume:
-                                    // volume         
-
-                                    instrumentsData[ci].VolumeEnabled = Convert.ToBoolean(semd.IsActive.Value);
-
-                                    if (semd.Nodes.Points != null)
-                                        instrumentsData[ci].EnvVolumePoints = semd.Nodes.Points.Select((x) => ((int)Math.Round(Int32.Parse(x.Split(',')[0]) / DeltaValue)).ToString() + ',' + x.Split(',')[1]).ToArray<string>();
-
-                                    instrumentsData[ci].VolumeSustainEnabled = semd.SustainIsActive;
-                                    instrumentsData[ci].VolumeSustainPoint = (int)(semd.SustainPos / DeltaValue);
-                                    instrumentsData[ci].VolumeLoopEnabled = semd.LoopMode != SampleEnvelopeModulationDeviceLoopMode.Off;
-                                    instrumentsData[ci].VolumeLoopStart = (int)(semd.LoopStart / DeltaValue);
-                                    instrumentsData[ci].VolumeLoopEnd = (int)(semd.LoopEnd / DeltaValue);
-
-                                    instrumentsData[ci].VolumeFadeOut = (int)semd.Decay.Value;
-
-                                    break;
-                                case SampleEnvelopeModulationDeviceTarget.Panning:
-
-                                    //panning
-                                    instrumentsData[ci].PanningEnabled = Convert.ToBoolean(semd.IsActive.Value);
-
-                                    if (semd.Nodes.Points != null)
-                                        instrumentsData[ci].EnvPanningPoints = semd.Nodes.Points.Select((x) => ((int)Math.Round(Int32.Parse(x.Split(',')[0]) / DeltaValue)).ToString() + ',' + x.Split(',')[1]).ToArray<string>();
-
-                                    instrumentsData[ci].PanningSustainEnabled = semd.SustainIsActive;
-                                    instrumentsData[ci].PanningSustainPoint = (int)(semd.SustainPos / DeltaValue);
-                                    instrumentsData[ci].PanningLoopEnabled = semd.LoopMode != SampleEnvelopeModulationDeviceLoopMode.Off;
-                                    instrumentsData[ci].PanningLoopStart = (int)(semd.LoopStart / DeltaValue);
-                                    instrumentsData[ci].PanningLoopEnd = (int)(semd.LoopEnd / DeltaValue);
-
-                                    break;
-                            }
+                            instrumentsData[ci].PanningEnabled = pan.IsActive;
+                            if (pan.Nodes != null && pan.Nodes.Points != null)
+                                instrumentsData[ci].EnvPanningPoints = pan.Nodes.Points;
+                            instrumentsData[ci].PanningSustainEnabled = pan.SustainIsActive;
+                            instrumentsData[ci].PanningSustainPoint = pan.SustainPos;
+                            instrumentsData[ci].PanningLoopEnabled = pan.LoopMode != InstrumentPlayerEnvelopeLoopMode.Off;
+                            instrumentsData[ci].PanningLoopStart = pan.LoopStart;
+                            instrumentsData[ci].PanningLoopEnd = pan.LoopEnd;
                         }
                     }
 
-                }
+                    // keymap - only noteOn are taken
+                    instrumentsData[ci].KeyMap = new int[120];
 
-                // keymap - only noteOn are taken
-                instrumentsData[ci].KeyMap = new int[120];
-                int sampleIndex = 0;
+                    bool sampleExists = renoiseInstruments[ci].Samples != null
+                        && renoiseInstruments[ci].Samples.Sample != null;
 
-                bool sampleExists = renoiseInstruments[ci].SampleGenerator.Samples != null;
-
-                if (sampleExists)
-                {
-                    // keymap
-                    foreach (Sample noteMap in renoiseInstruments[ci].SampleGenerator.Samples.Sample)
+                    if (sampleExists)
                     {
-                        for (int i = noteMap.Mapping.NoteStart; i <= noteMap.Mapping.NoteEnd; i++)
-                            instrumentsData[ci].KeyMap[i] = sampleIndex;
-                        sampleIndex++;
+                        SampleSplitMapping[] noteOnMappings =
+                            (renoiseInstruments[ci].SampleSplitMap != null
+                             && renoiseInstruments[ci].SampleSplitMap.NoteOnMappings != null)
+                            ? renoiseInstruments[ci].SampleSplitMap.NoteOnMappings.NoteOnMapping
+                            : null;
+
+                        if (noteOnMappings != null)
+                        {
+                            foreach (SampleSplitMapping mapping in noteOnMappings)
+                            {
+                                int noteStart = Math.Max(0, mapping.NoteStart);
+                                int noteEnd = Math.Min(mapping.NoteEnd, 119);
+                                for (int i = noteStart; i <= noteEnd; i++)
+                                    instrumentsData[ci].KeyMap[i] = mapping.SampleIndex;
+                            }
+                        }
+
+                        instrumentsData[ci].Samples = GetSamplesData(ci, renoiseInstruments[ci].Samples.Sample, noteOnMappings);
                     }
-
-                    instrumentsData[ci].Samples = GetSamplesData(renoiseInstruments[ci].SampleGenerator.Samples.Sample);
+                    else
+                    {
+                        instrumentsData[ci].Samples = new SampleData[0];
+                    }
                 }
-                else
+                catch (Exception e)
                 {
-                    // if instrument has no sample, create an empty array
-                    instrumentsData[ci].Samples = new SampleData[0];
-                }
+                    // per-instrument fault tolerance: log and keep a safe, empty instrument
+                    OnReportProgress(new EventReportProgressArgs(
+                        ConversionDiagnostics.FormatError(String.Format("instrument {0} ('{1}') parsing", ci, Utility.NullToString(renoiseInstruments[ci].Name)), e), MsgType.ERROR));
 
+                    InstrumentData fallback = new InstrumentData();
+                    fallback.Name = Utility.NullToString(renoiseInstruments[ci].Name);
+                    fallback.KeyMap = new int[120];
+                    fallback.Samples = new SampleData[0];
+                    instrumentsData[ci] = fallback;
+                }
             }
 
             return instrumentsData;
         }
 
-        private SampleData[] GetSamplesData(Sample[] renoiseSamples)
+        private SampleData[] GetSamplesData(int instrumentIndex, InstrumentSample[] renoiseSamples, SampleSplitMapping[] noteOnMappings)
         {
             const int DefaultSampleVolume = 64;
-			const int DefaultSincInterpolationPoints = 2; //BASS uses this as default
+            const int DefaultSincInterpolationPoints = 2; //BASS uses this as default
 
             SampleData[] samples = new SampleData[renoiseSamples.Length];
 
             for (int si = 0; si < samples.Length; si++)
             {
-                samples[si].Name = renoiseSamples[si].Name;
-                samples[si].Volume = Math.Abs(renoiseSamples[si].Volume);
-                samples[si].LoopStart = renoiseSamples[si].LoopStart;
-                samples[si].LoopEnd = renoiseSamples[si].LoopEnd;
-                samples[si].Panning = renoiseSamples[si].Panning;
-                samples[si].FineTune = renoiseSamples[si].Finetune;
-                samples[si].LoopMode = renoiseSamples[si].LoopMode.ToString();
-                samples[si].Transpose = renoiseSamples[si].Transpose;
-                samples[si].RelNoteNumber = (sbyte)renoiseSamples[si].Mapping.BaseNote;
-                samples[si].DefaultVolume = DefaultSampleVolume;
-				samples[si].SincInterpolationPoints = DefaultSincInterpolationPoints;
+                try
+                {
+                    samples[si].Name = renoiseSamples[si].Name;
+                    samples[si].Volume = Math.Abs(renoiseSamples[si].Volume);
+                    samples[si].LoopStart = renoiseSamples[si].LoopStart;
+                    samples[si].LoopEnd = renoiseSamples[si].LoopEnd;
+                    samples[si].Panning = renoiseSamples[si].Panning;
+                    samples[si].FineTune = renoiseSamples[si].Finetune;
+                    samples[si].LoopMode = renoiseSamples[si].LoopMode.ToString();
+                    samples[si].Transpose = renoiseSamples[si].Transpose;
+                    samples[si].RelNoteNumber = renoiseSamples[si].BaseNote;
+                    samples[si].DefaultVolume = DefaultSampleVolume;
+                    samples[si].SincInterpolationPoints = DefaultSincInterpolationPoints;
+                }
+                catch (Exception e)
+                {
+                    OnReportProgress(new EventReportProgressArgs(
+                        ConversionDiagnostics.FormatError(String.Format("instrument {0}, sample {1} parsing", instrumentIndex, si), e), MsgType.ERROR));
+                }
             }
 
-
-            //private ChannelProperties
-
             // SampleSplitMapping might be not of the same length of InstrumentSample
-            // due to the different handling of keymaps, xrns SHOULD NOT USE same samples with different basenote
+            if (noteOnMappings != null)
+            {
+                bool warningKeyMapFound = false;
 
-            //bool warningKeyMapFound = false;
+                foreach (SampleSplitMapping mapping in noteOnMappings)
+                {
+                    int sampleIndex = mapping.SampleIndex;
+                    if (sampleIndex < 0 || sampleIndex >= samples.Length)
+                        continue;
 
-            //for (int si = 0; si < noteOnMappings.Length; si++)
-            //{
-            //    //int sampleIndex = noteOnMappings[si].SampleIndex;
-            //    int sampleIndex = si;
-            //    if (samples[sampleIndex].RelNoteNumber == 0)
-            //        samples[sampleIndex].RelNoteNumber = (sbyte)noteOnMappings[si].BaseNote;
-            //    else if (noteOnMappings[si].BaseNote != samples[sampleIndex].RelNoteNumber)
-            //        warningKeyMapFound = true;                    
-            //}
+                    if (samples[sampleIndex].RelNoteNumber == 0)
+                        samples[sampleIndex].RelNoteNumber = (sbyte)mapping.BaseNote;
+                    else if (mapping.BaseNote != samples[sampleIndex].RelNoteNumber)
+                        warningKeyMapFound = true;
+                }
 
-            //if (warningKeyMapFound)
-            //    OnReportProgress(new EventReportProgressArgs("Found Keymaps with same samples and different basenote", MsgType.WARNING));
+                if (warningKeyMapFound)
+                    OnReportProgress(new EventReportProgressArgs("Found Keymaps with same samples and different basenote", MsgType.WARNING));
+            }
+
+            return samples;
+        }
+#else
+        private InstrumentData[] GetInstrumentsData(RenoiseInstrument[] renoiseInstruments)
+        {
+            InstrumentData[] instrumentsData = new InstrumentData[renoiseInstruments.Length];
+
+            for (int ci = 0; ci < instrumentsData.Length; ci++)
+            {
+                try
+                {
+                    instrumentsData[ci].Name = Utility.NullToString(renoiseInstruments[ci].Name);
+
+                    SampleModulationSet sms = renoiseInstruments[ci].SampleGenerator.ModulationSets.ModulationSet[0];
+
+                    if (sms.Devices != null)
+                    {
+                        if (sms.Devices.SampleCompatibilityModulationDevice != null)
+                        {
+                            foreach (SampleCompatibilityModulationDevice scmd in sms.Devices.SampleCompatibilityModulationDevice)
+                            {
+                                switch (scmd.Target)
+                                {
+                                    case SampleCompatibilityModulationDeviceTarget.Volume:
+                                        // volume
+
+                                        instrumentsData[ci].VolumeEnabled = Convert.ToBoolean(scmd.IsActive.Value);
+                                        instrumentsData[ci].EnvVolumePoints = scmd.EnvelopeNodes.Points;
+                                        instrumentsData[ci].VolumeFadeOut = (int)scmd.EnvelopeDecay.Value;
+
+                                        instrumentsData[ci].VolumeSustainEnabled = scmd.EnvelopeSustainIsActive;
+
+                                        instrumentsData[ci].VolumeSustainPoint = scmd.EnvelopeSustainPos;
+
+                                        instrumentsData[ci].VolumeLoopEnabled = scmd.EnvelopeLoopMode != SampleCompatibilityModulationDeviceEnvelopeLoopMode.Off;
+
+                                        instrumentsData[ci].VolumeLoopStart = scmd.EnvelopeLoopStart;
+                                        instrumentsData[ci].VolumeLoopEnd = scmd.EnvelopeLoopEnd;
+
+                                        break;
+                                    case SampleCompatibilityModulationDeviceTarget.Panning:
+
+                                        //panning
+                                        instrumentsData[ci].PanningEnabled = Convert.ToBoolean(scmd.IsActive.Value);
+
+                                        instrumentsData[ci].EnvPanningPoints = scmd.EnvelopeNodes.Points;
+                                        instrumentsData[ci].PanningLoopStart = scmd.EnvelopeLoopStart;
+                                        instrumentsData[ci].PanningLoopEnd = scmd.EnvelopeLoopEnd;
+
+                                        instrumentsData[ci].PanningSustainEnabled = scmd.EnvelopeSustainIsActive;
+
+                                        instrumentsData[ci].PanningSustainPoint = scmd.EnvelopeSustainPos;
+
+                                        instrumentsData[ci].PanningLoopEnabled = scmd.EnvelopeLoopMode != SampleCompatibilityModulationDeviceEnvelopeLoopMode.Off;
+
+                                        break;
+                                }
+                            }
+                        }
+                        else if (sms.Devices.SampleEnvelopeModulationDevice != null)
+                        {
+                            const double DeltaValue = 10.665;
+
+                            foreach (SampleEnvelopeModulationDevice semd in sms.Devices.SampleEnvelopeModulationDevice)
+                            {
+                                switch (semd.Target)
+                                {
+                                    case SampleEnvelopeModulationDeviceTarget.Volume:
+                                        // volume
+
+                                        instrumentsData[ci].VolumeEnabled = Convert.ToBoolean(semd.IsActive.Value);
+
+                                        if (semd.Nodes.Points != null)
+                                            instrumentsData[ci].EnvVolumePoints = semd.Nodes.Points.Select((x) => ((int)Math.Round(Int32.Parse(x.Split(',')[0]) / DeltaValue)).ToString() + ',' + x.Split(',')[1]).ToArray<string>();
+
+                                        instrumentsData[ci].VolumeSustainEnabled = semd.SustainIsActive;
+                                        instrumentsData[ci].VolumeSustainPoint = (int)(semd.SustainPos / DeltaValue);
+                                        instrumentsData[ci].VolumeLoopEnabled = semd.LoopMode != SampleEnvelopeModulationDeviceLoopMode.Off;
+                                        instrumentsData[ci].VolumeLoopStart = (int)(semd.LoopStart / DeltaValue);
+                                        instrumentsData[ci].VolumeLoopEnd = (int)(semd.LoopEnd / DeltaValue);
+
+                                        instrumentsData[ci].VolumeFadeOut = (int)semd.Decay.Value;
+
+                                        break;
+                                    case SampleEnvelopeModulationDeviceTarget.Panning:
+
+                                        //panning
+                                        instrumentsData[ci].PanningEnabled = Convert.ToBoolean(semd.IsActive.Value);
+
+                                        if (semd.Nodes.Points != null)
+                                            instrumentsData[ci].EnvPanningPoints = semd.Nodes.Points.Select((x) => ((int)Math.Round(Int32.Parse(x.Split(',')[0]) / DeltaValue)).ToString() + ',' + x.Split(',')[1]).ToArray<string>();
+
+                                        instrumentsData[ci].PanningSustainEnabled = semd.SustainIsActive;
+                                        instrumentsData[ci].PanningSustainPoint = (int)(semd.SustainPos / DeltaValue);
+                                        instrumentsData[ci].PanningLoopEnabled = semd.LoopMode != SampleEnvelopeModulationDeviceLoopMode.Off;
+                                        instrumentsData[ci].PanningLoopStart = (int)(semd.LoopStart / DeltaValue);
+                                        instrumentsData[ci].PanningLoopEnd = (int)(semd.LoopEnd / DeltaValue);
+
+                                        break;
+                                }
+                            }
+                        }
+                    }
+
+                    // keymap - only noteOn are taken
+                    instrumentsData[ci].KeyMap = new int[120];
+                    int sampleIndex = 0;
+
+                    bool sampleExists = renoiseInstruments[ci].SampleGenerator.Samples != null;
+
+                    if (sampleExists)
+                    {
+                        // keymap
+                        foreach (Sample noteMap in renoiseInstruments[ci].SampleGenerator.Samples.Sample)
+                        {
+                            int noteStart = Math.Max(0, noteMap.Mapping.NoteStart);
+                            int noteEnd = Math.Min(noteMap.Mapping.NoteEnd, 119);
+                            for (int i = noteStart; i <= noteEnd; i++)
+                                instrumentsData[ci].KeyMap[i] = sampleIndex;
+                            sampleIndex++;
+                        }
+
+                        instrumentsData[ci].Samples = GetSamplesData(ci, renoiseInstruments[ci].SampleGenerator.Samples.Sample);
+                    }
+                    else
+                    {
+                        // if instrument has no sample, create an empty array
+                        instrumentsData[ci].Samples = new SampleData[0];
+                    }
+                }
+                catch (Exception e)
+                {
+                    // per-instrument fault tolerance: log and keep a safe, empty instrument
+                    OnReportProgress(new EventReportProgressArgs(
+                        ConversionDiagnostics.FormatError(String.Format("instrument {0} ('{1}') parsing", ci, Utility.NullToString(renoiseInstruments[ci].Name)), e), MsgType.ERROR));
+
+                    InstrumentData fallback = new InstrumentData();
+                    fallback.Name = Utility.NullToString(renoiseInstruments[ci].Name);
+                    fallback.KeyMap = new int[120];
+                    fallback.Samples = new SampleData[0];
+                    instrumentsData[ci] = fallback;
+                }
+            }
+
+            return instrumentsData;
+        }
+
+        private SampleData[] GetSamplesData(int instrumentIndex, Sample[] renoiseSamples)
+        {
+            const int DefaultSampleVolume = 64;
+            const int DefaultSincInterpolationPoints = 2; //BASS uses this as default
+
+            SampleData[] samples = new SampleData[renoiseSamples.Length];
+
+            for (int si = 0; si < samples.Length; si++)
+            {
+                try
+                {
+                    samples[si].Name = renoiseSamples[si].Name;
+                    samples[si].Volume = Math.Abs(renoiseSamples[si].Volume);
+                    samples[si].LoopStart = renoiseSamples[si].LoopStart;
+                    samples[si].LoopEnd = renoiseSamples[si].LoopEnd;
+                    samples[si].Panning = renoiseSamples[si].Panning;
+                    samples[si].FineTune = renoiseSamples[si].Finetune;
+                    samples[si].LoopMode = renoiseSamples[si].LoopMode.ToString();
+                    samples[si].Transpose = renoiseSamples[si].Transpose;
+                    samples[si].RelNoteNumber = (sbyte)renoiseSamples[si].Mapping.BaseNote;
+                    samples[si].DefaultVolume = DefaultSampleVolume;
+                    samples[si].SincInterpolationPoints = DefaultSincInterpolationPoints;
+                }
+                catch (Exception e)
+                {
+                    OnReportProgress(new EventReportProgressArgs(
+                        ConversionDiagnostics.FormatError(String.Format("instrument {0}, sample {1} parsing", instrumentIndex, si), e), MsgType.ERROR));
+                }
+            }
 
             return samples;
         }
@@ -566,25 +508,45 @@ namespace Xrns2XMod
         {
             PatternData[] patternsData = new PatternData[renoisePatterns.Length];
 
+            int numChannels = GetNumChannels(sequencerTracks);
+
             for (int cp = 0; cp < renoisePatterns.Length; cp++)
             {
-                TrackLineData[] tracksLineData = GetLineTrackDataFromPattern(renoisePatterns[cp], sequencerTracks);
+                try
+                {
+                    TrackLineData[] tracksLineData = GetLineTrackDataFromPattern(renoisePatterns[cp], sequencerTracks, cp);
 
-                MasterTrackLineData[] masterTracksLineData = GetMasterTrackDataFromPattern(renoisePatterns[cp], numMasterTrackColumns);
+                    MasterTrackLineData[] masterTracksLineData = GetMasterTrackDataFromPattern(renoisePatterns[cp], cp, numMasterTrackColumns);
 
-                patternsData[cp].TracksLineData = tracksLineData;
+                    patternsData[cp].TracksLineData = tracksLineData;
 
-                patternsData[cp].MasterTrackLineData = masterTracksLineData;
+                    patternsData[cp].MasterTrackLineData = masterTracksLineData;
 
-                patternsData[cp].NumRows = renoisePatterns[cp].NumberOfLines;
+                    patternsData[cp].NumRows = renoisePatterns[cp].NumberOfLines;
+                }
+                catch (Exception e)
+                {
+                    // per-pattern fault tolerance: log and keep a full-size, empty pattern
+                    // (converters index TracksLineData by NumRows * numChannels, so the
+                    //  fallback must have the expected size)
+                    OnReportProgress(new EventReportProgressArgs(
+                        ConversionDiagnostics.FormatError(String.Format("pattern {0} parsing", cp), e), MsgType.ERROR));
 
+                    int numRows;
+                    try { numRows = renoisePatterns[cp].NumberOfLines; }
+                    catch { numRows = 64; }
+
+                    patternsData[cp].NumRows = numRows;
+                    patternsData[cp].TracksLineData = new TrackLineData[numRows * numChannels];
+                    patternsData[cp].MasterTrackLineData = new MasterTrackLineData[numRows * numMasterTrackColumns];
+                }
             }
 
             return patternsData;
 
         }
 
-        private MasterTrackLineData[] GetMasterTrackDataFromPattern(Pattern renoisePattern, int numColumns)
+        private MasterTrackLineData[] GetMasterTrackDataFromPattern(Pattern renoisePattern, int patternIndex, int numColumns)
         {
             int numRows = renoisePattern.NumberOfLines;
             int totalMasterTracksData = numRows * numColumns;
@@ -595,37 +557,46 @@ namespace Xrns2XMod
             {
                 for (int cl = 0; cl < renoisePattern.Tracks.PatternMasterTrack[0].Lines.Length; cl++)
                 {
-                    for (int cc = 0; cc < renoisePattern.Tracks.PatternMasterTrack[0].Lines[cl].EffectColumns.EffectColumn.Length; cc++)
+                    try
                     {
+                        var masterLine = renoisePattern.Tracks.PatternMasterTrack[0].Lines[cl];
+
+                        if (masterLine.EffectColumns == null || masterLine.EffectColumns.EffectColumn == null)
+                            continue;
+
                         // row index starts from 0
-                        int row = renoisePattern.Tracks.PatternMasterTrack[0].Lines[cl].index;
+                        int row = masterLine.index;
 
                         if (row >= numRows) continue;
 
-                        string effectnumber = null;
-                        string effectvalue = null;
-
-                        effectnumber = renoisePattern.Tracks.PatternMasterTrack[0].Lines[cl].EffectColumns.EffectColumn[cc].Number;
-                        effectvalue = renoisePattern.Tracks.PatternMasterTrack[0].Lines[cl].EffectColumns.EffectColumn[cc].Value;
-
-                        if ((effectnumber == null && effectvalue == null) == false)
+                        for (int cc = 0; cc < masterLine.EffectColumns.EffectColumn.Length; cc++)
                         {
-                            int posInPattern = (numColumns * row) + cc;
+                            string effectnumber = null;
+                            string effectvalue = null;
 
-                            masterTrackStructsData[posInPattern].IsSet = true;
+                            effectnumber = masterLine.EffectColumns.EffectColumn[cc].Number;
+                            effectvalue = masterLine.EffectColumns.EffectColumn[cc].Value;
 
-                            masterTrackStructsData[posInPattern].EffectNumber = ConvertNullEffectToZero(effectnumber);
-                            masterTrackStructsData[posInPattern].EffectValue = ConvertNullEffectToZero(effectvalue);
+                            if ((effectnumber == null && effectvalue == null) == false)
+                            {
+                                int posInPattern = (numColumns * row) + cc;
+
+                                masterTrackStructsData[posInPattern].IsSet = true;
+
+                                masterTrackStructsData[posInPattern].EffectNumber = ConvertNullEffectToZero(effectnumber);
+                                masterTrackStructsData[posInPattern].EffectValue = ConvertNullEffectToZero(effectvalue);
+                            }
                         }
+                    }
+                    catch (Exception e)
+                    {
+                        OnReportProgress(new EventReportProgressArgs(
+                            ConversionDiagnostics.FormatError(String.Format("pattern {0}, master track line {1} parsing", patternIndex, cl), e), MsgType.ERROR));
                     }
                 }
             }
 
-
-
             return masterTrackStructsData;
-
-
         }
 
         // Renoise 3.0
@@ -633,16 +604,16 @@ namespace Xrns2XMod
         {
             return value ?? "00";
         }
-		private static string NullIfEmpty(string value)  
-		{  
-		    if (string.IsNullOrEmpty(value) || value == ".." || value == "---")  
-		        return null;  
-		    return value;  
-		}
+        private static string NullIfEmpty(string value)
+        {
+            if (string.IsNullOrEmpty(value) || value == ".." || value == "---")
+                return null;
+            return value;
+        }
         /*
          *  Store all the row/track data in an array with size = (pattern.rows * numChannels)
          * */
-        private TrackLineData[] GetLineTrackDataFromPattern(Pattern renoisePattern, SequencerTrack[] sequencerTracks)
+        private TrackLineData[] GetLineTrackDataFromPattern(Pattern renoisePattern, SequencerTrack[] sequencerTracks, int patternIndex)
         {
             int numRows = renoisePattern.NumberOfLines;
             int numChannels = GetNumChannels(sequencerTracks);
@@ -650,7 +621,7 @@ namespace Xrns2XMod
 
             TrackLineData[] patternStructsData = new TrackLineData[patternDataSize];
 
-            // this is the channel index based to all renoise columns for track            
+            // this is the channel index based to all renoise columns for track
             int channelIndex = 0;
 
             // iterate tracks
@@ -669,12 +640,12 @@ namespace Xrns2XMod
                         // row index starts from 0
                         int row = line.index;
 
-                        if (row >= numRows) 
+                        if (row >= numRows)
                             continue;
 
                         // note columns section
-                        if (line.NoteColumns != null)
-                        {                            
+                        if (line.NoteColumns != null && line.NoteColumns.NoteColumn != null)
+                        {
                             // iterate note columns for current line
                             foreach (var noteColumnIterator in line.NoteColumns.NoteColumn.WithIndex())
                             {
@@ -683,41 +654,48 @@ namespace Xrns2XMod
                                 if (column > maxVisibleColumnIndex)
                                     continue;
 
-                                var noteColumn = noteColumnIterator.Value; 
+                                try
+                                {
+                                    var noteColumn = noteColumnIterator.Value;
 
-                                string note = NullIfEmpty(noteColumn.Note);  
-                                string instrument = NullIfEmpty(noteColumn.Instrument);  
-                                string volume = NullIfEmpty(noteColumn.Volume);  
-                                string panning = NullIfEmpty(noteColumn.Panning);  
-                                string delay = NullIfEmpty(noteColumn.Delay);  
-  
-                                int trackAssigned = channelIndex + column;  
-                                int posInPattern = (row * numChannels) + trackAssigned;  
-  
-                                if (note != null || instrument != null || volume != null || panning != null || delay != null)  
-                                {  
-                                    patternStructsData[posInPattern].IsSet = true;  
-  
-                                    patternStructsData[posInPattern].Track = trackAssigned;  
-                                    patternStructsData[posInPattern].Row = row;  
-                                    patternStructsData[posInPattern].Note = note;  
-                                    patternStructsData[posInPattern].Instrument = instrument;  
-                                    patternStructsData[posInPattern].Volume = volume;  
-                                    patternStructsData[posInPattern].Panning = panning;  
-                                    patternStructsData[posInPattern].Delay = delay;
+                                    string note = NullIfEmpty(noteColumn.Note);
+                                    string instrument = NullIfEmpty(noteColumn.Instrument);
+                                    string volume = NullIfEmpty(noteColumn.Volume);
+                                    string panning = NullIfEmpty(noteColumn.Panning);
+                                    string delay = NullIfEmpty(noteColumn.Delay);
 
+                                    int trackAssigned = channelIndex + column;
+                                    int posInPattern = (row * numChannels) + trackAssigned;
 
-                                    System.Diagnostics.Debug.WriteLine(String.Format(
-                                        "row: {0} column: {1} track: {2} note: {3} volume {4} panning {5} delay {6}", 
-                                            row, column, track, note, volume, panning, delay)
-                                    );
+                                    if (note != null || instrument != null || volume != null || panning != null || delay != null)
+                                    {
+                                        patternStructsData[posInPattern].IsSet = true;
 
+                                        patternStructsData[posInPattern].Track = trackAssigned;
+                                        patternStructsData[posInPattern].Row = row;
+                                        patternStructsData[posInPattern].Note = note;
+                                        patternStructsData[posInPattern].Instrument = instrument;
+                                        patternStructsData[posInPattern].Volume = volume;
+                                        patternStructsData[posInPattern].Panning = panning;
+                                        patternStructsData[posInPattern].Delay = delay;
+
+                                        System.Diagnostics.Debug.WriteLine(String.Format(
+                                            "row: {0} column: {1} track: {2} note: {3} volume {4} panning {5} delay {6}",
+                                                row, column, track, note, volume, panning, delay)
+                                        );
+                                    }
+                                }
+                                catch (Exception e)
+                                {
+                                    // per-cell fault tolerance: keep every other cell intact
+                                    OnReportProgress(new EventReportProgressArgs(
+                                        ConversionDiagnostics.FormatError(String.Format("pattern {0}, row {1}, track {2}, note column {3} parsing", patternIndex, row, track, column), e), MsgType.ERROR));
                                 }
                             }
                         }
 
                         // effect columns section
-                        if (line.EffectColumns != null)
+                        if (line.EffectColumns != null && line.EffectColumns.EffectColumn != null)
                         {
                             // iterate effect columns for current line
                             foreach (var noteColumnIterator in line.EffectColumns.EffectColumn.WithIndex())
@@ -727,31 +705,39 @@ namespace Xrns2XMod
                                 if (column > 0 || column > maxVisibleColumnIndex)
                                     continue;
 
-                                var noteColumn = noteColumnIterator.Value;
-
-                                string effectnumber = NullIfEmpty(noteColumn.Number);  
-                                string effectvalue = NullIfEmpty(noteColumn.Value);
-
-                                int trackAssigned = channelIndex;
-
-                                if (effectnumber != null || effectvalue != null)
+                                try
                                 {
-                                    // spreads column effects for all the track sub-columns
-                                    for (int iCol = 0; iCol < numVisibleColumnsTrack; iCol++)
+                                    var noteColumn = noteColumnIterator.Value;
+
+                                    string effectnumber = NullIfEmpty(noteColumn.Number);
+                                    string effectvalue = NullIfEmpty(noteColumn.Value);
+
+                                    int trackAssigned = channelIndex;
+
+                                    if (effectnumber != null || effectvalue != null)
                                     {
-                                        int posInPattern = (row * numChannels) + trackAssigned + iCol;
+                                        // spreads column effects for all the track sub-columns
+                                        for (int iCol = 0; iCol < numVisibleColumnsTrack; iCol++)
+                                        {
+                                            int posInPattern = (row * numChannels) + trackAssigned + iCol;
 
-                                        patternStructsData[posInPattern].IsSet = true;
+                                            patternStructsData[posInPattern].IsSet = true;
 
-                                        patternStructsData[posInPattern].Track = trackAssigned;
-                                        patternStructsData[posInPattern].Row = row;
-                                        patternStructsData[posInPattern].EffectNumber = ConvertNullEffectToZero(effectnumber);
-                                        patternStructsData[posInPattern].EffectValue = ConvertNullEffectToZero(effectvalue);
+                                            patternStructsData[posInPattern].Track = trackAssigned;
+                                            patternStructsData[posInPattern].Row = row;
+                                            patternStructsData[posInPattern].EffectNumber = ConvertNullEffectToZero(effectnumber);
+                                            patternStructsData[posInPattern].EffectValue = ConvertNullEffectToZero(effectvalue);
 
-                                        System.Diagnostics.Debug.WriteLine(String.Format(
-                                            "row: {0} column: {1} track: {2} effect: {3} value: {4}", row, iCol, track, effectnumber, effectvalue)
-                                        );
+                                            System.Diagnostics.Debug.WriteLine(String.Format(
+                                                "row: {0} column: {1} track: {2} effect: {3} value: {4}", row, iCol, track, effectnumber, effectvalue)
+                                            );
+                                        }
                                     }
+                                }
+                                catch (Exception e)
+                                {
+                                    OnReportProgress(new EventReportProgressArgs(
+                                        ConversionDiagnostics.FormatError(String.Format("pattern {0}, row {1}, track {2}, effect column {3} parsing", patternIndex, row, track, column), e), MsgType.ERROR));
                                 }
                             }
                         }
@@ -763,111 +749,6 @@ namespace Xrns2XMod
             }
 
             return patternStructsData;
-
-        }
-
-        /*
-         *  Store all the row/track data in an array with size = (pattern.rows * totalChannels)
-         * */
-        private TrackLineData[] GetLineTrackDataFromPatternOld(Pattern renoisePattern, int[] assignedTrackPosition)
-        {
-            int numRows = renoisePattern.NumberOfLines;
-            int numChannels = assignedTrackPosition[assignedTrackPosition.Length - 1];
-            int patternDataSize = numRows * numChannels;
-
-            TrackLineData[] patternStructsData = new TrackLineData[patternDataSize];
-
-            // scan each track on pattern
-            for (int iCurrentTrack = 0; iCurrentTrack < renoisePattern.Tracks.PatternTrack.Length; iCurrentTrack++)
-            {
-                if (renoisePattern.Tracks.PatternTrack[iCurrentTrack].Lines != null)
-                {
-                    // scan each lines filled on track
-                    for (int iCurrentLine = 0; iCurrentLine < renoisePattern.Tracks.PatternTrack[iCurrentTrack].Lines.Length; iCurrentLine++)
-                    {
-                        // row index starts from 0
-                        int row = renoisePattern.Tracks.PatternTrack[iCurrentTrack].Lines[iCurrentLine].index;
-
-                        if (row >= numRows) continue;
-
-                        string note = null;
-                        string instrument = null;
-                        string volume = null;
-                        string panning = null;
-                        string effectNumber = null;
-                        string effectValue = null;
-
-                        // fill pattern values for note columns
-                        if (renoisePattern.Tracks.PatternTrack[iCurrentTrack].Lines[iCurrentLine].NoteColumns != null)
-                        {
-
-                            // avoids columns not visible to be written on pattern
-                            int trackTotalVisibleColumns = assignedTrackPosition[iCurrentTrack + 1] - assignedTrackPosition[iCurrentTrack];
-
-                            int loopEnd = renoisePattern.Tracks.PatternTrack[iCurrentTrack].Lines[iCurrentLine].NoteColumns.NoteColumn.Length;
-
-                            if (trackTotalVisibleColumns < loopEnd)
-                                loopEnd = trackTotalVisibleColumns;
-
-                            // scan every columns on track                            
-                            for (int iCurrentColumn = 0; iCurrentColumn < loopEnd; iCurrentColumn++)
-                            {
-                                note = renoisePattern.Tracks.PatternTrack[iCurrentTrack].Lines[iCurrentLine].NoteColumns.NoteColumn[iCurrentColumn].Note;
-                                instrument = renoisePattern.Tracks.PatternTrack[iCurrentTrack].Lines[iCurrentLine].NoteColumns.NoteColumn[iCurrentColumn].Instrument;
-                                volume = renoisePattern.Tracks.PatternTrack[iCurrentTrack].Lines[iCurrentLine].NoteColumns.NoteColumn[iCurrentColumn].Volume;
-                                panning = renoisePattern.Tracks.PatternTrack[iCurrentTrack].Lines[iCurrentLine].NoteColumns.NoteColumn[iCurrentColumn].Panning;
-
-                                int trackAssigned = assignedTrackPosition[iCurrentTrack] + iCurrentColumn;
-                                int posInPattern = (row * numChannels) + trackAssigned;
-
-                                patternStructsData[posInPattern].IsSet = true;
-
-                                patternStructsData[posInPattern].Track = trackAssigned;
-                                patternStructsData[posInPattern].Row = row;
-                                patternStructsData[posInPattern].Note = note;
-                                patternStructsData[posInPattern].Instrument = instrument;
-                                patternStructsData[posInPattern].Volume = volume;
-                                patternStructsData[posInPattern].Panning = panning;
-                            }
-                        }
-                        // fill pattern values for effect columns
-                        if (renoisePattern.Tracks.PatternTrack[iCurrentTrack].Lines[iCurrentLine].EffectColumns != null)
-                        {
-                            effectNumber = renoisePattern.Tracks.PatternTrack[iCurrentTrack].Lines[iCurrentLine].EffectColumns.EffectColumn[0].Number;
-                            effectValue = renoisePattern.Tracks.PatternTrack[iCurrentTrack].Lines[iCurrentLine].EffectColumns.EffectColumn[0].Value;
-
-                            int trackAssigned = assignedTrackPosition[iCurrentTrack];
-
-                            int totalNoteColumnsForThisTrack;
-
-                            if (iCurrentTrack == (renoisePattern.Tracks.PatternTrack.Length - 1))
-                            {
-                                totalNoteColumnsForThisTrack = numChannels - trackAssigned;
-                            }
-                            else
-                            {
-                                totalNoteColumnsForThisTrack = assignedTrackPosition[iCurrentTrack + 1] - trackAssigned;
-                            }
-
-                            // spreads volume column effects for all columns in track
-                            for (int iCurrentColumn = 0; iCurrentColumn < totalNoteColumnsForThisTrack; iCurrentColumn++)
-                            {
-                                int posInPattern = (row * numChannels) + trackAssigned + iCurrentColumn;
-
-                                patternStructsData[posInPattern].IsSet = true;
-
-                                patternStructsData[posInPattern].Track = trackAssigned;
-                                patternStructsData[posInPattern].Row = row;
-                                patternStructsData[posInPattern].EffectNumber = ConvertNullEffectToZero(effectNumber);
-                                patternStructsData[posInPattern].EffectValue = ConvertNullEffectToZero(effectValue);
-                            }
-                        }
-                    }
-                }
-            }
-
-            return patternStructsData;
-
         }
     }
 }
