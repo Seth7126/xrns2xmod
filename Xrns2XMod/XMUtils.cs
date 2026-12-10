@@ -766,5 +766,13 @@ namespace Xrns2XMod
             EnvelopePoint newPoint = new EnvelopePoint(x, y);
             listPoints.Insert(index, newPoint);
         }
+                public override object GetInternalState()
+        {
+            return new
+            {
+                ticksPerRow = this.ticksPerRow,
+                instruments = this.instrumentsList
+            };
+        }
     }
 }
