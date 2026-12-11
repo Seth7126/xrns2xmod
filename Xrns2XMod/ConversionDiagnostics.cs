@@ -114,3 +114,29 @@ namespace Xrns2XMod
     public class ByteArrayHexConverter : JavaScriptConverter
     {
         public override IEnumerable<Type> SupportedTypes
+        {
+            get { return new Type[] { typeof(byte[]) }; }
+        }
+
+        public override object Deserialize(IDictionary<string, object> dictionary, Type type, JavaScriptSerializer serializer)
+        {
+            return null; // deserialization of dumps is not needed
+        }
+
+        public override IDictionary<string, object> Serialize(object obj, JavaScriptSerializer serializer)
+        {
+            byte[] bytes = obj as byte[];
+            if (bytes == null)
+                return null;
+
+            StringBuilder sb = new StringBuilder(bytes.Length * 2);
+            for (int i = 0; i < bytes.Length; i++)
+                sb.Append(bytes[i].ToString("x2", System.Globalization.CultureInfo.InvariantCulture));
+
+            Dictionary<string, object> result = new Dictionary<string, object>();
+            result["length"] = bytes.Length;
+            result["hex"] = sb.ToString();
+            return result;
+        }
+    }
+}
