@@ -9,7 +9,7 @@ on:
         default: false
         type: boolean
   push:
-    branches: [ dev-mistral,master ]
+    branches: [ dev-mistral ]
 
 jobs:
   build:
