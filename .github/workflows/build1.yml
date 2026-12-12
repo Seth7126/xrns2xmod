@@ -9,7 +9,7 @@ on:
         default: false
         type: boolean
   push:
-    branches: [ master ]
+    branches: [ 14 ]
 
 jobs:
   build:
@@ -56,19 +56,19 @@ jobs:
 
           # --- schema feature detection -> compile defines ---
           $schemaDefs = @()
-          if ($src -match 'class InstrumentSample\b') {
-            if ($src -match 'InstrumentSampleEnvelopes SampleEnvelopes') {
+          if ($src -match 'class RenoiseSongInstrument\b') {
+            # Renoise 1.x schema: element-nested class names (RenoiseSong*)
+            $schemaDefs += 'RENOISE_4'
+          }
+          elseif ($src -match 'class InstrumentSample\b') {
+            if ($src -match 'public InstrumentSampleEnvelopes SampleEnvelopes \{') {
               # Renoise 3.0 / 3.7 schema
               $schemaDefs += 'RENOISE_37'
             }
-            elseif ($src -match 'InstrumentEnvelopes Envelopes') {
+            elseif ($src -match 'public InstrumentEnvelopes Envelopes \{') {
               # Renoise 1.5 / 2.1 / 2.2 schema
               $schemaDefs += 'RENOISE_OLD'
             }
-          }
-          elseif ($src -match 'class RenoiseSongInstrumentSample\b') {
-            # Renoise 1.0 schema: fully qualified class names
-            $schemaDefs += 'RENOISE_4'
           }
           if ($src -match 'int\[\] PatternSequence1') {
             # Renoise 1.5 only: pattern order is a plain int array
@@ -85,8 +85,17 @@ jobs:
           Add-Content -Path $report -Value ""
           Add-Content -Path $report -Value "Schema feature detection:"
           Add-Content -Path $report -Value ("InstrumentSample class: " + ($src -match 'class InstrumentSample\b'))
-          Add-Content -Path $report -Value ("RenoiseInstrument.SampleEnvelopes (3.0/3.7): " + ($src -match 'InstrumentSampleEnvelopes SampleEnvelopes'))
-          Add-Content -Path $report -Value ("RenoiseInstrument.Envelopes (1.5/2.1/2.2): " + ($src -match 'InstrumentEnvelopes Envelopes'))
+          Add-Content -Path $report -Value ("RenoiseInstrument.SampleEnvelopes (3.0/3.7): " + ($src -match 'public InstrumentSampleEnvelopes SampleEnvelopes \{'))
+          Add-Content -Path $report -Value ("RenoiseInstrument.Envelopes (1.5/2.1/2.2): " + ($src -match 'public InstrumentEnvelopes Envelopes \{'))
+          Add-Content -Path $report -Value ("RenoiseSongInstrument nested-name schema (1.x): " + ($src -match 'class RenoiseSongInstrument\b'))
+          Add-Content -Path $report -Value ("Instruments flat array (1.x): " + ($src -match 'RenoiseSongInstrument\[\] Instruments \{'))
+          Add-Content -Path $report -Value ("PatternPool.Patterns flat array (1.x): " + ($src -match 'RenoiseSongPatternPoolPattern\[\] Patterns \{'))
+          Add-Content -Path $report -Value ("Line NoteColumns direct array (1.x): " + ($src -match 'public \w+\[\] NoteColumns \{'))
+          Add-Content -Path $report -Value ("Line EffectColumns direct array (1.x): " + ($src -match 'public \w+\[\] EffectColumns \{'))
+          Add-Content -Path $report -Value ("NoteColumn.Delay present: " + ($src -match 'public string Delay \{'))
+          Add-Content -Path $report -Value ("GlobalSongData.LinesPerBeat: " + ($src -match 'public int LinesPerBeat \{'))
+          Add-Content -Path $report -Value ("GlobalSongData.PlaybackEngineVersion: " + ($src -match 'public int PlaybackEngineVersion \{'))
+          Add-Content -Path $report -Value ("PatternSequence.PatternSequence (int[]): " + ($src -match 'int\[\] PatternSequence \{'))
           Add-Content -Path $report -Value ("RenoiseInstrument.SplitMap (int[]): " + ($src -match 'public int\[\] SplitMap'))
           Add-Content -Path $report -Value ("SampleSplitMap class: " + ($src -match 'class SampleSplitMap\b'))
           Add-Content -Path $report -Value ("PatternSequence.PatternSequence1 (int[]): " + ($src -match 'int\[\] PatternSequence1'))
