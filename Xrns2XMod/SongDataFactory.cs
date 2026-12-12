@@ -102,7 +102,12 @@ namespace Xrns2XMod
             songData.InitialBPM = Convert.ToInt16(renoiseSong.GlobalSongData.BeatsPerMin);
             songData.LinesPerBeat = renoiseSong.GlobalSongData.LinesPerBeat;
             songData.RestartPosition = renoiseSong.PatternSequence.LoopSelection.CursorPos;
+#if RENOISE_OLD
+            // Renoise 1.5 schema: pattern order is a plain int array
+            songData.PatternOrderTable = GetPatternOrderTable(renoiseSong.PatternSequence.PatternSequence1);
+#else
             songData.PatternOrderTable = GetPatternOrderTable(renoiseSong.PatternSequence.SequenceEntries.SequenceEntry);
+#endif
 
             songData.Instruments = GetInstrumentsData(renoiseSong.Instruments.Instrument);
             songData.Patterns = GetPatternData(renoiseSong.PatternPool.Patterns.Pattern, renoiseSong.Tracks.SequencerTrack, masterTracksTotalColumns);
@@ -160,6 +165,20 @@ namespace Xrns2XMod
             }
         }
 
+#if RENOISE_OLD
+        // Renoise 1.5 schema: the pattern order is a plain int array
+        private byte[] GetPatternOrderTable(int[] patternSequence)
+        {
+            byte[] patternOrder = new byte[patternSequence.Length];
+
+            for (int i = 0; i < patternSequence.Length; i++)
+            {
+                patternOrder[i] = (byte)patternSequence[i];
+            }
+
+            return patternOrder;
+        }
+#else
         private byte[] GetPatternOrderTable(PatternSequenceEntry[] sequenceEntry)
         {
             byte[] patternSequence = new byte[sequenceEntry.Length];
@@ -180,8 +199,125 @@ namespace Xrns2XMod
 
             return patternSequence;
         }
+#endif
 
-#if RENOISE_37
+#if RENOISE_OLD
+        // Renoise 1.5 / 2.1 / 2.2 schema:
+        // - envelopes: RenoiseInstrument.Envelopes (InstrumentEnvelopes)
+        // - keymap:    RenoiseInstrument.SplitMap (int[120], one entry per note)
+        // - InstrumentSample has no Transpose
+        private InstrumentData[] GetInstrumentsData(RenoiseInstrument[] renoiseInstruments)
+        {
+            InstrumentData[] instrumentsData = new InstrumentData[renoiseInstruments.Length];
+
+            for (int ci = 0; ci < instrumentsData.Length; ci++)
+            {
+                try
+                {
+                    instrumentsData[ci].Name = Utility.NullToString(renoiseInstruments[ci].Name);
+
+                    InstrumentEnvelopes envelopes = renoiseInstruments[ci].Envelopes;
+
+                    if (envelopes != null)
+                    {
+                        InstrumentPlayerEnvelope vol = envelopes.Volume;
+                        if (vol != null)
+                        {
+                            instrumentsData[ci].VolumeEnabled = vol.IsActive;
+                            if (vol.Nodes != null && vol.Nodes.Points != null)
+                                instrumentsData[ci].EnvVolumePoints = vol.Nodes.Points;
+                            instrumentsData[ci].VolumeFadeOut = vol.Decay;
+                            instrumentsData[ci].VolumeSustainEnabled = vol.SustainIsActive;
+                            instrumentsData[ci].VolumeSustainPoint = vol.SustainPos;
+                            instrumentsData[ci].VolumeLoopEnabled = vol.LoopMode != InstrumentPlayerEnvelopeLoopMode.Off;
+                            instrumentsData[ci].VolumeLoopStart = vol.LoopStart;
+                            instrumentsData[ci].VolumeLoopEnd = vol.LoopEnd;
+                        }
+
+                        InstrumentPlayerEnvelope pan = envelopes.Pan;
+                        if (pan != null)
+                        {
+                            instrumentsData[ci].PanningEnabled = pan.IsActive;
+                            if (pan.Nodes != null && pan.Nodes.Points != null)
+                                instrumentsData[ci].EnvPanningPoints = pan.Nodes.Points;
+                            instrumentsData[ci].PanningSustainEnabled = pan.SustainIsActive;
+                            instrumentsData[ci].PanningSustainPoint = pan.SustainPos;
+                            instrumentsData[ci].PanningLoopEnabled = pan.LoopMode != InstrumentPlayerEnvelopeLoopMode.Off;
+                            instrumentsData[ci].PanningLoopStart = pan.LoopStart;
+                            instrumentsData[ci].PanningLoopEnd = pan.LoopEnd;
+                        }
+                    }
+
+                    // keymap - old schema: plain int array, one entry per note
+                    instrumentsData[ci].KeyMap = new int[120];
+
+                    int[] splitMap = renoiseInstruments[ci].SplitMap;
+
+                    if (splitMap != null)
+                    {
+                        for (int i = 0; i < splitMap.Length && i < 120; i++)
+                            instrumentsData[ci].KeyMap[i] = splitMap[i];
+                    }
+
+                    bool sampleExists = renoiseInstruments[ci].Samples != null
+                        && renoiseInstruments[ci].Samples.Sample != null;
+
+                    if (sampleExists)
+                        instrumentsData[ci].Samples = GetSamplesData(ci, renoiseInstruments[ci].Samples.Sample);
+                    else
+                        instrumentsData[ci].Samples = new SampleData[0];
+                }
+                catch (Exception e)
+                {
+                    // per-instrument fault tolerance: log and keep a safe, empty instrument
+                    OnReportProgress(new EventReportProgressArgs(
+                        ConversionDiagnostics.FormatError(String.Format("instrument {0} ('{1}') parsing", ci, Utility.NullToString(renoiseInstruments[ci].Name)), e), MsgType.ERROR));
+
+                    InstrumentData fallback = new InstrumentData();
+                    fallback.Name = Utility.NullToString(renoiseInstruments[ci].Name);
+                    fallback.KeyMap = new int[120];
+                    fallback.Samples = new SampleData[0];
+                    instrumentsData[ci] = fallback;
+                }
+            }
+
+            return instrumentsData;
+        }
+
+        private SampleData[] GetSamplesData(int instrumentIndex, InstrumentSample[] renoiseSamples)
+        {
+            const int DefaultSampleVolume = 64;
+            const int DefaultSincInterpolationPoints = 2; //BASS uses this as default
+
+            SampleData[] samples = new SampleData[renoiseSamples.Length];
+
+            for (int si = 0; si < samples.Length; si++)
+            {
+                try
+                {
+                    samples[si].Name = renoiseSamples[si].Name;
+                    samples[si].Volume = Math.Abs(renoiseSamples[si].Volume);
+                    samples[si].LoopStart = renoiseSamples[si].LoopStart;
+                    samples[si].LoopEnd = renoiseSamples[si].LoopEnd;
+                    samples[si].Panning = renoiseSamples[si].Panning;
+                    samples[si].FineTune = renoiseSamples[si].Finetune;
+                    samples[si].LoopMode = renoiseSamples[si].LoopMode.ToString();
+                    // old schema has no per-sample Transpose
+                    samples[si].Transpose = 0;
+                    samples[si].RelNoteNumber = renoiseSamples[si].BaseNote;
+                    samples[si].DefaultVolume = DefaultSampleVolume;
+                    samples[si].SincInterpolationPoints = DefaultSincInterpolationPoints;
+                }
+                catch (Exception e)
+                {
+                    OnReportProgress(new EventReportProgressArgs(
+                        ConversionDiagnostics.FormatError(String.Format("instrument {0}, sample {1} parsing", instrumentIndex, si), e), MsgType.ERROR));
+                }
+            }
+
+            return samples;
+        }
+#elif RENOISE_37
         private InstrumentData[] GetInstrumentsData(RenoiseInstrument[] renoiseInstruments)
         {
             InstrumentData[] instrumentsData = new InstrumentData[renoiseInstruments.Length];
