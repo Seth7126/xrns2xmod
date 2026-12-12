@@ -1,0 +1,177 @@
+name: Build All RenoiseSong Versions
+
+on:
+  workflow_dispatch:
+    inputs:
+      run_smoke_test:
+        description: 'Run a conversion smoke test and upload log + JSON state dumps'
+        required: false
+        default: false
+        type: boolean
+  push:
+    branches: [ master ]
+
+jobs:
+  build:
+    runs-on: windows-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        version: [10, 14, 15, 21, 22, 30, 37, 4, 54, 63, 64, 65, 67, 9]
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup MSBuild
+        uses: microsoft/setup-msbuild@v2
+
+      - name: Setup NuGet
+        uses: NuGet/setup-nuget@v2
+
+      - name: Copy Bass.Net from repo root
+        run: |
+          New-Item -ItemType Directory -Force -Path Xrns2XMod\libs
+          Copy-Item -Force Bass.Net.dll Xrns2XMod\libs\Bass.Net.dll
+
+      - name: Select RenoiseSong version ${{ matrix.version }}
+        if: matrix.version != 65
+        run: |
+          Copy-Item -Force Xrns2XMod\RenoiseSong${{ matrix.version }}.cs Xrns2XMod\RenoiseSong65.cs
+          [System.IO.File]::WriteAllText("Xrns2XMod\RenoiseSong65.cs", ((Get-Content Xrns2XMod\RenoiseSong65.cs -Raw) -replace 'RenoiseSong\d+', 'RenoiseSong'))
+
+      - name: Audit required types
+        id: audit
+        run: |
+          $src = Get-Content Xrns2XMod\RenoiseSong65.cs -Raw
+          $types = @('RenoiseSong','GlobalSongData','SequencerTrack','SequencerMasterTrack','Pattern','RenoiseInstrument','PatternPool','PatternSequence','RenoiseSongTracks','RenoiseSongInstruments')
+          if ($src -match 'class InstrumentSample\b') { $types += 'InstrumentSample' } else { $types += 'Sample' }
+          if ($src -match 'class PatternSequenceEntry\b') { $types += 'PatternSequenceEntry' }
+          $missing = @()
+          $present = @()
+          foreach ($t in $types) { if ($src -match "class $t\b") { $present += $t } else { $missing += $t } }
+          Write-Host "=== Version ${{ matrix.version }} type audit ==="
+          Write-Host ("PRESENT: " + ($present -join ', '))
+          Write-Host ("MISSING: " + ($missing -join ', '))
+
+          # --- schema feature detection -> compile defines ---
+          $schemaDefs = @()
+          if ($src -match 'class InstrumentSample\b') {
+            if ($src -match 'InstrumentSampleEnvelopes SampleEnvelopes') {
+              # Renoise 3.0 / 3.7 schema
+              $schemaDefs += 'RENOISE_37'
+            }
+            elseif ($src -match 'InstrumentEnvelopes Envelopes') {
+              # Renoise 1.5 / 2.1 / 2.2 schema
+              $schemaDefs += 'RENOISE_OLD'
+            }
+          }
+          elseif ($src -match 'class RenoiseSongInstrumentSample\b') {
+            # Renoise 1.0 schema: fully qualified class names
+            $schemaDefs += 'RENOISE_4'
+          }
+          if ($src -match 'int\[\] PatternSequence1') {
+            # Renoise 1.5 only: pattern order is a plain int array
+            $schemaDefs += 'RENOISE_15'
+          }
+          $schema = ''
+          if ($schemaDefs.Count -gt 0) { $schema = '%3B' + ($schemaDefs -join '%3B') }
+          echo "schema_defs=$schema" >> $env:GITHUB_OUTPUT
+
+          $report = "compat-report-${{ matrix.version }}.txt"
+          Set-Content -Path $report -Value "Version: ${{ matrix.version }}"
+          Add-Content -Path $report -Value ("Present: " + ($present -join ', '))
+          Add-Content -Path $report -Value ("Missing: " + ($missing -join ', '))
+          Add-Content -Path $report -Value ""
+          Add-Content -Path $report -Value "Schema feature detection:"
+          Add-Content -Path $report -Value ("InstrumentSample class: " + ($src -match 'class InstrumentSample\b'))
+          Add-Content -Path $report -Value ("RenoiseInstrument.SampleEnvelopes (3.0/3.7): " + ($src -match 'InstrumentSampleEnvelopes SampleEnvelopes'))
+          Add-Content -Path $report -Value ("RenoiseInstrument.Envelopes (1.5/2.1/2.2): " + ($src -match 'InstrumentEnvelopes Envelopes'))
+          Add-Content -Path $report -Value ("RenoiseInstrument.SplitMap (int[]): " + ($src -match 'public int\[\] SplitMap'))
+          Add-Content -Path $report -Value ("SampleSplitMap class: " + ($src -match 'class SampleSplitMap\b'))
+          Add-Content -Path $report -Value ("PatternSequence.PatternSequence1 (int[]): " + ($src -match 'int\[\] PatternSequence1'))
+          Add-Content -Path $report -Value ("PatternSequence.SequenceEntries: " + ($src -match 'PatternSequenceSequenceEntries SequenceEntries'))
+          Add-Content -Path $report -Value ("InstrumentSample.Transpose: " + ($src -match 'public sbyte Transpose'))
+          Add-Content -Path $report -Value ""
+          Add-Content -Path $report -Value ("Selected compile defines: " + ($schemaDefs -join ', '))
+          Add-Content -Path $report -Value ""
+          Add-Content -Path $report -Value "All classes defined in file:"
+          [regex]::Matches($src, 'partial class (\w+)') | ForEach-Object { $_.Groups[1].Value } | Sort-Object -Unique | ForEach-Object { Add-Content -Path $report -Value $_ }
+          echo "missing_count=$($missing.Count)" >> $env:GITHUB_OUTPUT
+          Add-Content -Path $env:GITHUB_STEP_SUMMARY -Value ("| ${{ matrix.version }} | " + ($missing.Count) + " | " + ($missing -join ', ') + " |")
+
+      - name: Restore NuGet packages
+        run: |
+          nuget restore Xrns2XMod.sln
+
+      - name: Build solution
+        id: build
+        continue-on-error: true
+        run: |
+          $schemaDefs = '${{ steps.audit.outputs.schema_defs }}'
+          $defs = 'TRACE%3B__MonoCS__' + $schemaDefs
+          Write-Host "DefineConstants: $defs"
+          msbuild Xrns2XMod.sln /p:Configuration=Release /p:Platform="Any CPU" /p:PlatformTarget=x64 /p:DefineConstants=$defs /m /v:m
+
+      - name: Copy native bass dlls into output
+        if: steps.build.outcome == 'success'
+        run: |
+          Copy-Item -Force bass.dll Xrns2XModCmd\bin\Release\bass.dll
+          Copy-Item -Force bassmix.dll Xrns2XModCmd\bin\Release\bassmix.dll
+          Copy-Item -Force bassflac.dll Xrns2XModCmd\bin\Release\bassflac.dll
+          Copy-Item -Force bass.dll Xrns2XModUI\bin\Release\bass.dll
+          Copy-Item -Force bassmix.dll Xrns2XModUI\bin\Release\bassmix.dll
+          Copy-Item -Force bassflac.dll Xrns2XModUI\bin\Release\bassflac.dll
+
+      # NEW: real conversion smoke test, produces log + JSON state dumps
+      - name: Smoke test conversion (xm + mod)
+        id: smoke
+        if: steps.build.outcome == 'success' && github.event_name == 'workflow_dispatch' && inputs.run_smoke_test == true
+        continue-on-error: true
+        run: |
+          $exe = "Xrns2XModCmd\bin\Release\Xrns2XModShell.exe"
+          $xrns = "Xrns2XMod\resources\examples\test_multi_columns.xrns"
+          $bassArgs = @()
+          if ($env:BASS_EMAIL) { $bassArgs += @("-bass_email", $env:BASS_EMAIL, "-bass_code", $env:BASS_CODE) }
+          Write-Host "=== XM conversion ==="
+          & $exe $xrns -t xm -out smoke-xm.xm -log smoke-xm.log @bassArgs
+          Write-Host "=== MOD conversion ==="
+          & $exe $xrns -t mod -out smoke-mod.mod -log smoke-mod.log @bassArgs
+          Get-ChildItem smoke-* | Format-Table Name, Length
+        env:
+          BASS_EMAIL: ${{ secrets.BASS_EMAIL }}
+          BASS_CODE: ${{ secrets.BASS_CODE }}
+
+      - name: Upload smoke test artifacts
+        if: steps.smoke.outcome != '' && steps.smoke.outcome != 'skipped'
+        uses: actions/upload-artifact@v4
+        with:
+          name: smoke-test-${{ matrix.version }}
+          if-no-files-found: warn
+          path: |
+            smoke-xm.log
+            smoke-xm.songdata.before.json
+            smoke-xm.songdata.after.json
+            smoke-xm.converter-state.json
+            smoke-xm.xm
+            smoke-mod.log
+            smoke-mod.songdata.before.json
+            smoke-mod.songdata.after.json
+            smoke-mod.converter-state.json
+            smoke-mod.mod
+
+      - name: Upload audit report
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: compat-report-${{ matrix.version }}
+          path: compat-report-${{ matrix.version }}.txt
+
+      - name: Upload artifact
+        if: steps.build.outcome == 'success'
+        uses: actions/upload-artifact@v4
+        with:
+          name: xrns2xmod-renoise-${{ matrix.version }}
+          path: |
+            Xrns2XModCmd/bin/Release/
+            Xrns2XModUI/bin/Release/
