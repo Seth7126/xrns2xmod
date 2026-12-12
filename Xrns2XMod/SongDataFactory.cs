@@ -102,8 +102,9 @@ namespace Xrns2XMod
             songData.InitialBPM = Convert.ToInt16(renoiseSong.GlobalSongData.BeatsPerMin);
             songData.LinesPerBeat = renoiseSong.GlobalSongData.LinesPerBeat;
             songData.RestartPosition = renoiseSong.PatternSequence.LoopSelection.CursorPos;
-#if RENOISE_OLD
-            // Renoise 1.5 schema: pattern order is a plain int array
+#if RENOISE_15
+            // Renoise 1.5 schema only: pattern order is a plain int array
+            // (2.1/2.2 still have the new-style SequenceEntries)
             songData.PatternOrderTable = GetPatternOrderTable(renoiseSong.PatternSequence.PatternSequence1);
 #else
             songData.PatternOrderTable = GetPatternOrderTable(renoiseSong.PatternSequence.SequenceEntries.SequenceEntry);
@@ -165,8 +166,8 @@ namespace Xrns2XMod
             }
         }
 
-#if RENOISE_OLD
-        // Renoise 1.5 schema: the pattern order is a plain int array
+#if RENOISE_15
+        // Renoise 1.5 schema only: the pattern order is a plain int array
         private byte[] GetPatternOrderTable(int[] patternSequence)
         {
             byte[] patternOrder = new byte[patternSequence.Length];
