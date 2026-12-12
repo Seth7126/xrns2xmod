@@ -45,18 +45,51 @@ jobs:
         run: |
           $src = Get-Content Xrns2XMod\RenoiseSong65.cs -Raw
           $types = @('RenoiseSong','GlobalSongData','SequencerTrack','SequencerMasterTrack','Pattern','RenoiseInstrument','PatternPool','PatternSequence','RenoiseSongTracks','RenoiseSongInstruments')
-          if ('${{ matrix.version }}' -ne '15') { $types += 'PatternSequenceEntry' }
-          if (@('15','21','22','30','37') -contains '${{ matrix.version }}') { $types += 'InstrumentSample' } else { $types += 'Sample' }
+          if ($src -match 'class InstrumentSample\b') { $types += 'InstrumentSample' } else { $types += 'Sample' }
+          if ($src -match 'class PatternSequenceEntry\b') { $types += 'PatternSequenceEntry' }
           $missing = @()
           $present = @()
           foreach ($t in $types) { if ($src -match "class $t\b") { $present += $t } else { $missing += $t } }
           Write-Host "=== Version ${{ matrix.version }} type audit ==="
           Write-Host ("PRESENT: " + ($present -join ', '))
           Write-Host ("MISSING: " + ($missing -join ', '))
+
+          # --- schema feature detection -> compile defines ---
+          $schemaDefs = @()
+          if ($src -match 'class InstrumentSample\b') {
+            if ($src -match 'InstrumentSampleEnvelopes SampleEnvelopes') {
+              # Renoise 3.0 / 3.7 schema
+              $schemaDefs += 'RENOISE_37'
+            }
+            elseif ($src -match 'InstrumentEnvelopes Envelopes') {
+              # Renoise 1.5 / 2.1 / 2.2 schema
+              $schemaDefs += 'RENOISE_OLD'
+            }
+          }
+          if ($src -match 'int\[\] PatternSequence1') {
+            # Renoise 1.5 only: pattern order is a plain int array
+            $schemaDefs += 'RENOISE_15'
+          }
+          $schema = ''
+          if ($schemaDefs.Count -gt 0) { $schema = '%3B' + ($schemaDefs -join '%3B') }
+          echo "schema_defs=$schema" >> $env:GITHUB_OUTPUT
+
           $report = "compat-report-${{ matrix.version }}.txt"
           Set-Content -Path $report -Value "Version: ${{ matrix.version }}"
           Add-Content -Path $report -Value ("Present: " + ($present -join ', '))
           Add-Content -Path $report -Value ("Missing: " + ($missing -join ', '))
+          Add-Content -Path $report -Value ""
+          Add-Content -Path $report -Value "Schema feature detection:"
+          Add-Content -Path $report -Value ("InstrumentSample class: " + ($src -match 'class InstrumentSample\b'))
+          Add-Content -Path $report -Value ("RenoiseInstrument.SampleEnvelopes (3.0/3.7): " + ($src -match 'InstrumentSampleEnvelopes SampleEnvelopes'))
+          Add-Content -Path $report -Value ("RenoiseInstrument.Envelopes (1.5/2.1/2.2): " + ($src -match 'InstrumentEnvelopes Envelopes'))
+          Add-Content -Path $report -Value ("RenoiseInstrument.SplitMap (int[]): " + ($src -match 'public int\[\] SplitMap'))
+          Add-Content -Path $report -Value ("SampleSplitMap class: " + ($src -match 'class SampleSplitMap\b'))
+          Add-Content -Path $report -Value ("PatternSequence.PatternSequence1 (int[]): " + ($src -match 'int\[\] PatternSequence1'))
+          Add-Content -Path $report -Value ("PatternSequence.SequenceEntries: " + ($src -match 'PatternSequenceSequenceEntries SequenceEntries'))
+          Add-Content -Path $report -Value ("InstrumentSample.Transpose: " + ($src -match 'public sbyte Transpose'))
+          Add-Content -Path $report -Value ""
+          Add-Content -Path $report -Value ("Selected compile defines: " + ($schemaDefs -join ', '))
           Add-Content -Path $report -Value ""
           Add-Content -Path $report -Value "All classes defined in file:"
           [regex]::Matches($src, 'partial class (\w+)') | ForEach-Object { $_.Groups[1].Value } | Sort-Object -Unique | ForEach-Object { Add-Content -Path $report -Value $_ }
@@ -71,9 +104,9 @@ jobs:
         id: build
         continue-on-error: true
         run: |
-          $defs = 'TRACE%3B__MonoCS__'
-          if (@('15','21','22') -contains '${{ matrix.version }}') { $defs = 'TRACE%3B__MonoCS__%3BRENOISE_OLD' }
-          elseif (@('30','37') -contains '${{ matrix.version }}') { $defs = 'TRACE%3B__MonoCS__%3BRENOISE_37' }
+          $schemaDefs = '${{ steps.audit.outputs.schema_defs }}'
+          $defs = 'TRACE%3B__MonoCS__' + $schemaDefs
+          Write-Host "DefineConstants: $defs"
           msbuild Xrns2XMod.sln /p:Configuration=Release /p:Platform="Any CPU" /p:PlatformTarget=x64 /p:DefineConstants=$defs /m /v:m
 
       - name: Copy native bass dlls into output
