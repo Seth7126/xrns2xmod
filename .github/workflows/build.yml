@@ -45,7 +45,7 @@ jobs:
         run: |
           $src = Get-Content Xrns2XMod\RenoiseSong65.cs -Raw
           $types = @('RenoiseSong','GlobalSongData','SequencerTrack','SequencerMasterTrack','Pattern','RenoiseInstrument','PatternSequenceEntry','PatternPool','PatternSequence','RenoiseSongTracks','RenoiseSongInstruments')
-          if ('${{ matrix.version }}' -eq '37') { $types += 'InstrumentSample' } else { $types += 'Sample' }
+          if (@('30','37') -contains '${{ matrix.version }}') { $types += 'InstrumentSample' } else { $types += 'Sample' }
           $missing = @()
           $present = @()
           foreach ($t in $types) { if ($src -match "class $t\b") { $present += $t } else { $missing += $t } }
@@ -71,7 +71,7 @@ jobs:
         continue-on-error: true
         run: |
           $defs = 'TRACE%3B__MonoCS__'
-          if ('${{ matrix.version }}' -eq '37') { $defs = 'TRACE%3B__MonoCS__%3BRENOISE_37' }
+          if (@('30','37') -contains '${{ matrix.version }}') { $defs = 'TRACE%3B__MonoCS__%3BRENOISE_37' }
           msbuild Xrns2XMod.sln /p:Configuration=Release /p:Platform="Any CPU" /p:PlatformTarget=x64 /p:DefineConstants=$defs /m /v:m
 
       - name: Copy native bass dlls into output
